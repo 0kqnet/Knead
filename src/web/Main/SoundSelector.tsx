@@ -150,17 +150,13 @@ export const SoundSelector = () => {
   const activeStarColor = useColorModeValue('var(--ui-colors-amber-500)', 'var(--ui-colors-amber-400)')
   const inactiveStarColor = useColorModeValue('var(--ui-colors-blackAlpha-300)', 'var(--ui-colors-whiteAlpha-300)')
 
-  const labelRatingStar = (size: number, rating: number, marginBottom: number, paddingY?: number) => {
-    return (
-      <Box marginBottom={marginBottom} paddingY={paddingY ? paddingY : 0}>
-        <GoStarFill size={size} fill={rating >= 1 ? activeStarColor : inactiveStarColor} />
-        <GoStarFill size={size} fill={rating >= 2 ? activeStarColor : inactiveStarColor} />
-        <GoStarFill size={size} fill={rating >= 3 ? activeStarColor : inactiveStarColor} />
-        <GoStarFill size={size} fill={rating >= 4 ? activeStarColor : inactiveStarColor} />
-        <GoStarFill size={size} fill={rating >= 5 ? activeStarColor : inactiveStarColor} />
-      </Box>
-    )
-  }
+  const renderFilterStars = (rating: number) => (
+    <Flex>
+      {[1, 2, 3, 4, 5].map(star => (
+        <GoStarFill key={star} size={18} fill={rating >= star ? activeStarColor : inactiveStarColor} />
+      ))}
+    </Flex>
+  )
 
   const items = displayingItems.map(item => (
     <li
@@ -260,12 +256,12 @@ export const SoundSelector = () => {
                 value={ratingFilter?.map(v => v.toString())}
                 onChange={(v: string[]) => changeRatingFilters(v)}
               >
-                <MenuOptionItem value="5">{labelRatingStar(18, 5, -2, 1)}</MenuOptionItem>
-                <MenuOptionItem value="4">{labelRatingStar(18, 4, -2, 1)}</MenuOptionItem>
-                <MenuOptionItem value="3">{labelRatingStar(18, 3, -2, 1)}</MenuOptionItem>
-                <MenuOptionItem value="2">{labelRatingStar(18, 2, -2, 1)}</MenuOptionItem>
-                <MenuOptionItem value="1">{labelRatingStar(18, 1, -2, 1)}</MenuOptionItem>
-                <MenuOptionItem value="0">{labelRatingStar(18, 0, -2, 1)}</MenuOptionItem>
+                <MenuOptionItem value="5">{renderFilterStars(5)}</MenuOptionItem>
+                <MenuOptionItem value="4">{renderFilterStars(4)}</MenuOptionItem>
+                <MenuOptionItem value="3">{renderFilterStars(3)}</MenuOptionItem>
+                <MenuOptionItem value="2">{renderFilterStars(2)}</MenuOptionItem>
+                <MenuOptionItem value="1">{renderFilterStars(1)}</MenuOptionItem>
+                <MenuOptionItem value="0">{renderFilterStars(0)}</MenuOptionItem>
               </MenuOptionGroup>
             </MenuGroup>
           </MenuContent>

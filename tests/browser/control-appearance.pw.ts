@@ -17,6 +17,34 @@ async function expectAlignedList(page: Page, trigger: Locator) {
   return list
 }
 
+test('lays out the five stars in each rating filter option in one row', async ({ page }) => {
+  await page.goto('/')
+  const filter = page.getByRole('button', { name: en.rating_filter, exact: true })
+  await filter.click()
+
+  const options = page.getByRole('menuitemcheckbox')
+  await expect(options).toHaveCount(6)
+  const rows = await options.evaluateAll(items => items.map(item => (
+    Array.from(item.querySelectorAll('svg[width="18"]'), (star) => {
+      const { left, top } = star.getBoundingClientRect()
+      return { left, top }
+    })
+  )))
+  for (const stars of rows) {
+    expect(stars).toHaveLength(5)
+    for (let index = 1; index < stars.length; index++) {
+      expect(stars[index].top).toBeCloseTo(stars[0].top, 0)
+      expect(stars[index].left).toBeGreaterThan(stars[index - 1].left)
+    }
+  }
+
+  const fiveStars = options.first()
+  await fiveStars.click()
+  await expect(filter).toHaveAttribute('aria-pressed', 'true')
+  await fiveStars.click()
+  await expect(filter).toHaveAttribute('aria-pressed', 'false')
+})
+
 const themes = [
   {
     mode: 'light', theme: 'Light', language: 'English', locale: en,
