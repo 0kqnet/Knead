@@ -18,6 +18,7 @@ import {
   snapLaneY,
   type Curve,
   type EmbeddedCustomAudioAsset,
+  type Keyframe,
   type Marker,
   type MasterBus,
   type ProjectCustomInstrument,
@@ -71,23 +72,34 @@ function clampMarkerPitch(value: number): number {
   return Math.max(MIN_MARKER_PITCH, Math.min(MAX_MARKER_PITCH, value))
 }
 
-function normalizePitchCurve(marker: Draft<Marker>): void {
-  if (!marker.pitchCurve) return
-  for (const keyframe of marker.pitchCurve.keyframes) {
-    keyframe.value = clampMarkerPitch(keyframe.value)
-    for (const handle of [keyframe.handleL, keyframe.handleR]) {
-      if (!handle) continue
-      const controlValue = clampMarkerPitch(keyframe.value + handle.dv)
-      handle.dv = controlValue - keyframe.value
+function normalizePitchHandle(handle: Keyframe['handleL'], value: number): Keyframe['handleL'] {
+  if (!handle) return undefined
+  const controlValue = value + handle.dv
+  const clampedValue = clampMarkerPitch(controlValue)
+  return clampedValue === controlValue ? handle : { ...handle, dv: clampedValue - value }
+}
+
+function normalizePitchCurve(curve: Curve): Curve {
+  // Curve edits can reuse frozen keyframes and handles from earlier timeline states.
+  let changed = false
+  const keyframes = curve.keyframes.map((keyframe) => {
+    const value = clampMarkerPitch(keyframe.value)
+    const handleL = normalizePitchHandle(keyframe.handleL, value)
+    const handleR = normalizePitchHandle(keyframe.handleR, value)
+    if (value === keyframe.value && handleL === keyframe.handleL && handleR === keyframe.handleR) {
+      return keyframe
     }
-  }
+    changed = true
+    return { ...keyframe, value, handleL, handleR }
+  })
+  return changed ? { ...curve, keyframes } : curve
 }
 
 function normalizeMarkerFields(marker: Draft<Marker>): void {
   marker.tick = Math.max(0, Math.trunc(marker.tick))
   marker.pan = Math.max(-1, Math.min(1, marker.pan ?? 0))
   marker.pitch = clampMarkerPitch(marker.pitch)
-  normalizePitchCurve(marker)
+  if (marker.pitchCurve) marker.pitchCurve = normalizePitchCurve(marker.pitchCurve)
   const gateTicks = Number.isFinite(marker.gateTicks) ? Math.trunc(marker.gateTicks ?? 0) : 0
   marker.gateTicks = gateTicks > 0 ? Math.min(MAX_GATE_TICKS, gateTicks) : undefined
   if (marker.laneY !== undefined) marker.laneY = snapLaneY(marker.laneY)

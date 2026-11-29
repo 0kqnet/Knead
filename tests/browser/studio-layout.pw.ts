@@ -1,9 +1,50 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 async function addMarker(page: Page) {
   await page.getByRole('button', { name: '+ Marker', exact: true }).click()
   await page.getByRole('option', { name: 'block.note_block.harp' }).click()
 }
+
+test('drags pitch curve keyframes and handles with one undo per drag', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('/sub.html')
+  await addMarker(page)
+
+  const curve = page.getByLabel('Pitch curve', { exact: true })
+  const keyframe = curve.locator('circle[r="5"]').first()
+  const undo = page.getByRole('button', { name: 'Undo', exact: true })
+  const redo = page.getByRole('button', { name: 'Redo', exact: true })
+  const dragUp = async (point: Locator) => {
+    await point.scrollIntoViewIfNeeded()
+    const box = (await point.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 16, { steps: 4 })
+    await page.mouse.up()
+    expect(errors).toEqual([])
+  }
+
+  const initialKeyframeY = (await keyframe.getAttribute('cy'))!
+  await dragUp(keyframe)
+  await expect(keyframe).not.toHaveAttribute('cy', initialKeyframeY)
+  const movedKeyframeY = (await keyframe.getAttribute('cy'))!
+  await undo.click()
+  await expect(keyframe).toHaveAttribute('cy', initialKeyframeY)
+  await redo.click()
+  await expect(keyframe).toHaveAttribute('cy', movedKeyframeY)
+
+  await keyframe.click({ button: 'right' })
+  await page.getByRole('button', { name: 'Ease In', exact: true }).click()
+  const handle = curve.locator('circle[r="4"]').first()
+  const initialHandleY = (await handle.getAttribute('cy'))!
+  await dragUp(handle)
+  await expect(handle).not.toHaveAttribute('cy', initialHandleY)
+  await undo.click()
+  await expect(handle).toHaveAttribute('cy', initialHandleY)
+})
 
 test('opens select options above Studio dialogs and keeps the marker selected on Escape', async ({ page }) => {
   await page.goto('/sub.html')

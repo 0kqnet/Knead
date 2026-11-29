@@ -98,14 +98,16 @@ describe('useTimeline track operations', () => {
     })
     expect(result.current.state.markers[0].pitch).toBe(64)
 
+    const handle = Object.freeze({ dt: 1, dv: MAX_MARKER_PITCH * 2 })
+    const keyframe = Object.freeze({
+      tick: 0,
+      value: MIN_MARKER_PITCH / 2,
+      interpolation: 'bezier' as const,
+      handleR: handle,
+    })
     act(() => result.current.updateMarker(markerId, {
       pitch: MAX_MARKER_PITCH * 2,
-      pitchCurve: { keyframes: [{
-        tick: 0,
-        value: MIN_MARKER_PITCH / 2,
-        interpolation: 'bezier',
-        handleR: { dt: 1, dv: MAX_MARKER_PITCH * 2 },
-      }] },
+      pitchCurve: { keyframes: [keyframe] },
     }))
     const bounded = result.current.state.markers[0]
     expect(bounded.pitch).toBe(MAX_MARKER_PITCH)
