@@ -19,6 +19,7 @@ import {
   type ExtensionRegistry,
   type InstalledDeclarativeExtension,
 } from '../extensions'
+import { MCP_EXTENSION_ID } from '../extensions/builtins/mcp'
 
 const DECLARATIVE_IDS_BY_REGISTRY = new WeakMap<ExtensionRegistry, Set<string>>()
 
@@ -143,7 +144,9 @@ export const DeclarativeExtensionPackagesPanel: React.FC<Props> = ({
         try {
           const id = record.package.manifest.id
           const existing = registry.get(id)
-          if (existing && !packageIds.has(id)) throw new Error(`Extension id ${id} collides with a trusted extension`)
+          if (id === MCP_EXTENSION_ID || (existing && !packageIds.has(id))) {
+            throw new Error(`Extension id ${id} collides with a trusted extension`)
+          }
           if (!existing) {
             const definition = compileDeclarativeExtensionPackage(record.package)
             registry.register(definition, record.grantedPermissions)
@@ -182,7 +185,7 @@ export const DeclarativeExtensionPackagesPanel: React.FC<Props> = ({
       return
     }
     const id = parsed.package.manifest.id
-    if (registry.get(id)) {
+    if (id === MCP_EXTENSION_ID || registry.get(id)) {
       setPendingPackage(null)
       onFeedback({ tone: 'error', text: `Package id ${id} collides with an installed or built-in extension.` })
       return

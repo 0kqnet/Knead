@@ -1,4 +1,5 @@
 mod audio_export;
+mod mcp;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::MultiGzDecoder;
@@ -993,6 +994,7 @@ fn default_settings() -> Value {
         "theme": "system",
         "selectedVersion": null,
         "studioMarkerIcons": false,
+        (mcp::ENABLED_SETTING): true,
         "playbackCategory": "player",
         "holdSoundsSort": false,
         "holdRatingFilter": false,
@@ -4165,6 +4167,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .manage(mcp::McpState::default())
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "sub" => {
                 api.prevent_close();
@@ -4185,6 +4188,7 @@ pub fn run() {
             _ => {}
         })
         .setup(|app| {
+            mcp::start(app.handle().clone());
             if !is_portable(app.handle()) {
                 start_update_check(app.handle().clone());
             }
@@ -4214,6 +4218,10 @@ pub fn run() {
             get_current_sounds,
             set_selected_sound,
             get_main_selected_sound,
+            mcp::mcp_connection,
+            mcp::mcp_set_enabled,
+            mcp::mcp_take_call,
+            mcp::mcp_finish_call,
             timeline_save,
             timeline_save_dialog,
             timeline_open_dialog,

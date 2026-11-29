@@ -5,6 +5,7 @@ import { useModalDialog } from '../hooks/useModalDialog'
 import { CommitNumberInput } from '../../components/CommitNumberInput'
 import type { TimelineState } from '../types/timeline'
 import { DeclarativeExtensionPackagesPanel } from './DeclarativeExtensionPackagesPanel'
+import { McpExtensionPanel } from './McpExtensionPanel'
 import {
   BUILTIN_EXTENSIONS,
   DEFAULT_HUMANIZE_OPTIONS,
@@ -424,6 +425,8 @@ export const ExtensionManagerDialog: React.FC<Props> = ({
             </Button>
           </Flex>
         </Box>
+
+        <McpExtensionPanel />
 
         <DeclarativeExtensionPackagesPanel
           registry={registry}

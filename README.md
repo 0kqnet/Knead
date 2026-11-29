@@ -66,6 +66,9 @@ and undoable transforms. Third-party tools can be installed as code-free,
 permission-reviewed declarative JSON packages, then enabled, disabled, exported,
 or removed in the Extension Manager; see the
 [Extension Package SDK](docs/extensions-sdk.md).
+Studio also includes an AI agent MCP extension that is enabled by default in the
+desktop app. Local agents can edit notes, tracks, mixing, and tempo, and control playback in the active song.
+Copy the connection settings from Studio Extensions. [MCP setup](docs/mcp.md)
 Dirty projects are atomically autosaved to bounded recovery snapshots and can
 be restored or discarded on the next launch. A first-class tempo/meter
 conductor map drives the ruler, beat snapping, metronome, Minecraft-range Piano
@@ -129,6 +132,9 @@ note-off Gateを読み込み、適用前previewでquantize、Gate／単発、cha
 Web MIDIでは同音重複、note-off、sustain pedalを再生停止中でも
 実時間の音長としてライブ録音できます。権限検証とUndoに対応した
 拡張APIから、Humanizeとコード／アルペジオも利用できます。
+デスクトップ版では、AIエージェント向けMCPを既定で有効にしています。
+Studioの「拡張」から接続設定をコピーすると、同じ端末のエージェントが開いている曲のノート、トラック、ミキサー、テンポを編集し、再生を操作できます。
+[MCPの接続方法](docs/mcp.md)
 NBP v1/v2の挿入・書き出し、OpenNBSの15マクロ、複数Javaリソースパックの
 `sounds.json`優先順位・weighted variant・pitch/volume解決にも対応しています。
 データパックとは別に、Ogg/Vorbisカスタム音源をKnead専用aliasへ隔離した

@@ -321,7 +321,7 @@ function validateKeyframe(x: unknown): x is Keyframe {
     && (x.handleR === undefined || validateHandle(x.handleR))
 }
 
-function validateCurve(
+export function validateCurve(
   x: unknown,
   duration: number,
   min: number,

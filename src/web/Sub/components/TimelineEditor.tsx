@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Box, Flex, IconButton, MaximizeIcon, MinusIcon, Modal, PlusIcon, Text } from '@yamada-ui/react'
 import {
   TRACK_HEADER_WIDTH,
@@ -45,6 +46,7 @@ import { CustomInstrumentDialog } from './CustomInstrumentDialog'
 import { CommandPaletteDialog } from './CommandPaletteDialog'
 import { MidiDialog, type LiveMidiRecordedNote } from './MidiDialog'
 import { ExtensionManagerDialog } from './ExtensionManagerDialog'
+import type { McpStudioEditor } from '../extensions/builtins/mcp'
 import { useAudioLibrary } from '../../../hooks/useAudioLibrary'
 import { TimelinePropertyPanel } from './TimelinePropertyPanel'
 import type { StudioSongFileKind, TimelineOpenResult } from '../../../../@types/global'
@@ -90,6 +92,7 @@ interface Props {
   recoveryEnabled?: boolean
   autoOpenRecoveryDialog?: boolean
   embeddedWorkspace?: boolean
+  mcpEditorRef?: React.RefObject<McpStudioEditor | null>
   onCopyMarkers?: (markerIds: readonly string[]) => boolean
   onPasteMarkers?: (atTick: number, destinationTrackId: string) => readonly string[]
   initialSelection?: StudioDocumentSelection
@@ -143,6 +146,7 @@ export const TimelineEditor: React.FC<Props> = ({
   recoveryEnabled = true,
   autoOpenRecoveryDialog = true,
   embeddedWorkspace = false,
+  mcpEditorRef,
   onCopyMarkers,
   onPasteMarkers,
   initialSelection,
@@ -270,6 +274,37 @@ export const TimelineEditor: React.FC<Props> = ({
     tempoMap: timeline.state.tempoMap,
   })
   const { getCurrentTick, seek: seekPlayback, subscribeTick } = playback
+  useLayoutEffect(() => {
+    if (!mcpEditorRef || !documentId || !window.myAPI?.mcp) return
+    const editor: McpStudioEditor = {
+      documentId,
+      soundIds: soundIdList,
+      getCurrentTick,
+      isPlaying: playback.isPlaying,
+      isPaused: playback.isPaused,
+      editingBlocked: blockingDialogOpen,
+      play: playback.isPaused ? playback.resume : playback.play,
+      pause: playback.pause,
+      stop: playback.stop,
+      seek: playback.seek,
+      openDialog: (dialog) => {
+        const open = {
+          audio_export: setExportOpen,
+          command_export: setCommandExportOpen,
+          note_block_build: setNoteBlockBuildOpen,
+          nbs: setNbsOpen,
+          nbp: setNbpOpen,
+          midi: setMidiOpen,
+          resource_pack: setResourcePackOpen,
+        }
+        flushSync(() => open[dialog](true))
+      },
+    }
+    mcpEditorRef.current = editor
+    return () => {
+      if (mcpEditorRef.current === editor) mcpEditorRef.current = null
+    }
+  }, [blockingDialogOpen, documentId, getCurrentTick, mcpEditorRef, playback, soundIdList])
   const getMidiRecordTick = useCallback(
     () => snapTickToTempoMap(getCurrentTick(), stateRef.current.settings, tempoModel),
     [getCurrentTick, tempoModel],

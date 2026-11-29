@@ -32,3 +32,10 @@ libflac-rs = "=0.143.1"
 base64 = "0.22"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server"] }
+subtle = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["net", "sync", "time"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }

@@ -2,6 +2,7 @@ import { Sound } from '../src/store/fetchSlice'
 import { Settings, SettingType } from '../src/types/Settings'
 import type { TimelineState } from '../src/web/Sub/types/timeline'
 import type { TimelineRecoveryApi } from '../src/web/Sub/types/recovery'
+import type { McpApi } from '../src/web/Sub/extensions/builtins/mcp'
 
 export type ProjectDragDropEvent =
   | { type: 'enter', paths: string[] }
@@ -166,6 +167,7 @@ export interface Sandbox {
   getCurrentSounds: () => Promise<Sound[]>
   setSelectedSound: (id: string) => void
   getMainSelectedSound: () => Promise<string>
+  mcp?: McpApi
   timeline: {
     save: (
       documentId: string,

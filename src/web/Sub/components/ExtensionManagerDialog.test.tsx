@@ -4,6 +4,8 @@ import React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { UIProvider } from '@yamada-ui/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import '../../i18n/configs'
+import type { McpApi } from '../extensions/builtins/mcp'
 import {
   DEFAULT_MASTER,
   DEFAULT_SETTINGS,
@@ -69,13 +71,13 @@ function declarativePackage(): DeclarativeExtensionPackage {
   }
 }
 
-function mockExtensionStorage() {
+function mockExtensionStorage(mcp?: Pick<McpApi, 'connection' | 'setEnabled'>) {
   const values = new Map<string, unknown>()
   const setSetting = vi.fn((key: string, value: unknown) => values.set(key, value))
   const getSetting = vi.fn(async (key: string) => values.get(key))
   Object.defineProperty(window, 'myAPI', {
     configurable: true,
-    value: { getSetting, setSetting } as unknown as Window['myAPI'],
+    value: { getSetting, setSetting, mcp } as unknown as Window['myAPI'],
   })
   return { getSetting, setSetting }
 }
@@ -131,6 +133,34 @@ async function enabledButton(name: string): Promise<HTMLButtonElement> {
 }
 
 describe('ExtensionManagerDialog', () => {
+  it('shows the built-in MCP connection, copies the client config, and lets the user disable it', async () => {
+    const url = 'http://127.0.0.1:39381/mcp'
+    const listening = { enabled: true, url, token: 'test-token' }
+    const setEnabled = vi.fn(async (enabled: boolean) => enabled ? listening : { enabled: false })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      mockExtensionStorage({ connection: async () => listening, setEnabled })
+      renderDialog({ selectedIds: [] })
+      expect(await screen.findByText('AI Agent MCP')).toBeTruthy()
+      fireEvent.click(await screen.findByRole('button', { name: 'Copy MCP configuration' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(writeText.mock.calls[0][0])).toEqual({
+        mcpServers: { knead: { type: 'http', url, headers: { Authorization: 'Bearer test-token' } } },
+      })
+
+      fireEvent.click(await enabledButton('Disable MCP'))
+      expect(await screen.findByRole('button', { name: 'Enable MCP' })).toBeTruthy()
+      expect(setEnabled).toHaveBeenCalledWith(false)
+      expect(screen.queryByRole('button', { name: 'Copy MCP configuration' })).toBeNull()
+    }
+    finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('activates trusted built-ins and applies Humanize without mutating props', async () => {
     const onApply = vi.fn()
     const { source } = renderDialog({ onApply })

@@ -268,6 +268,8 @@ export function studioDocumentsReducer(
     case 'timeline': {
       const document = state.documents[action.documentId]
       if (!document) return state
+      if (action.action.type === 'guardedEdit'
+        && (state.activeDocumentId !== action.documentId || document.status !== 'ready')) return state
       const history = timelineHistoryReducer(document.history, action.action)
       if (history === document.history) return state
       const clock = state.clock + 1

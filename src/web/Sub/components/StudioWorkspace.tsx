@@ -3,6 +3,8 @@ import { Box, Button, Modal, Text } from '@yamada-ui/react'
 import { useTranslation } from 'react-i18next'
 import type { TimelineOpenResult } from '../../../../@types/global'
 import { useStudioDocuments } from '../hooks/useStudioDocuments'
+import { useStudioMcp } from '../hooks/useStudioMcp'
+import type { McpStudioEditor } from '../extensions/builtins/mcp'
 import { useActiveProjectAudio } from '../hooks/useActiveProjectAudio'
 import { createDefaultTimelineState, type TimelineHistoryAction } from '../hooks/useTimeline'
 import {
@@ -214,6 +216,18 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     && targetActivation.version === activeTargetVersion
     && targetActivation.ready
   const editorReady = audioReady && targetReady
+  const mcpEditorRef = useRef<McpStudioEditor | null>(null)
+  useStudioMcp({
+    documentId: activeDocument.id,
+    displayName: songTabLabel(activeDocument, t('studio.untitled')),
+    history: activeDocument.history,
+    dirty: isStudioDocumentDirty(activeDocument),
+    editorReady,
+    getEditor: () => mcpEditorRef.current,
+    editingBlocked: workspaceInteractionBlocked || activeDocument.status !== 'ready'
+      || activeDocument.history.txSnapshot !== null,
+    dispatchEdit: action => workspace.dispatchTimeline(activeDocument.id, action),
+  })
   const targetError = targetActivation.documentId === activeDocument.id && targetActivation.version === activeTargetVersion
     ? targetActivation.error
     : null
@@ -880,6 +894,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 recoveryEnabled={false}
                 autoOpenRecoveryDialog={false}
                 embeddedWorkspace
+                mcpEditorRef={mcpEditorRef}
                 onSaveDocument={async () => { await saveDocument(activeDocument.id) }}
                 onSaveDocumentAs={async () => { await saveDocument(activeDocument.id, true) }}
                 onNewDocument={createNewDocument}

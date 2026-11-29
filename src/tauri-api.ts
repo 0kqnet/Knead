@@ -43,6 +43,13 @@ const api: Sandbox = {
     void invokeVoid('set_selected_sound', { id })
   },
   getMainSelectedSound: () => invoke('get_main_selected_sound'),
+  mcp: {
+    connection: () => invoke('mcp_connection'),
+    setEnabled: enabled => invoke('mcp_set_enabled', { enabled }),
+    onCall: handler => listen<string>('studio-mcp-call', event => handler(event.payload)),
+    takeCall: id => invoke('mcp_take_call', { id }),
+    finishCall: (id, reply) => invokeVoid('mcp_finish_call', { id, reply }),
+  },
   timeline: {
     save: (documentId, payload) => invoke('timeline_save', { documentId, payload }),
     saveDialog: (documentId, defaultPath, payload) => invoke('timeline_save_dialog', {

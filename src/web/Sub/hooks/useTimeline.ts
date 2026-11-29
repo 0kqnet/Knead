@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useReducer, type Dispatch } from 'react'
+import { useMemo, useReducer, type Dispatch } from 'react'
 import { castDraft, original, produce, Draft } from 'immer'
 import { v4 as uuidv4 } from 'uuid'
 import {
@@ -130,6 +130,12 @@ function normalizeMarkerFields(marker: Draft<Marker>): void {
   marker.pitchCurve = undefined
 }
 
+function applyMarkerPatch(marker: Draft<Marker>, patch: Partial<Marker>): void {
+  if (changesDuration(patch, marker)) resizeMarkerCurves(marker, patch.duration ?? 0)
+  Object.assign(marker, patch.action ? { ...patch, action: { ...patch.action } } : patch)
+  normalizeMarkerFields(marker)
+}
+
 function extendTimeline(draft: Draft<TimelineState>, markers: readonly Marker[] = draft.markers): void {
   draft.lengthTicks = getTimelineLengthTicks(
     markers,
@@ -161,6 +167,12 @@ export interface PreparedTimelinePaste {
   action: Extract<TimelineHistoryAction, { type: 'paste' }>
 }
 
+export interface GuardedTimelineEdit {
+  type: 'guardedEdit'
+  expectedState: TimelineState
+  edit: { type: 'setState', state: TimelineState } | { type: 'undo' } | { type: 'redo' }
+}
+
 export type TimelineHistoryAction =
   | { type: 'mutate', recipe: (draft: Draft<TimelineState>) => void }
   | { type: 'beginTx' }
@@ -168,6 +180,7 @@ export type TimelineHistoryAction =
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'replace', state: TimelineState }
+  | GuardedTimelineEdit
   | {
     type: 'paste'
     ids: readonly string[]
@@ -233,7 +246,10 @@ function applyMutation(
   history: TimelineHistory,
   recipe: (draft: Draft<TimelineState>) => void,
 ): TimelineHistory {
-  const next = produce(history.current, recipe)
+  return recordTimelineEdit(history, produce(history.current, recipe))
+}
+
+function recordTimelineEdit(history: TimelineHistory, next: TimelineState): TimelineHistory {
   if (next === history.current) return history
   if (history.txSnapshot !== null) return { ...history, current: next }
   return {
@@ -251,6 +267,11 @@ export function timelineHistoryReducer(
   switch (action.type) {
     case 'mutate':
       return applyMutation(history, action.recipe)
+    case 'guardedEdit':
+      if (history.current !== action.expectedState || history.txSnapshot !== null) return history
+      return action.edit.type === 'setState'
+        ? recordTimelineEdit(history, action.edit.state)
+        : timelineHistoryReducer(history, action.edit)
     case 'paste': {
       const legacyInstruments = history.current.customInstruments === undefined
         ? deriveProjectCustomInstruments(history.current)
@@ -307,24 +328,21 @@ export function timelineHistoryReducer(
   }
 }
 
-export function useTimelineController(
-  history: TimelineHistory,
-  dispatch: Dispatch<TimelineHistoryAction>,
-) {
-  const mutate = useCallback((recipe: (draft: Draft<TimelineState>) => void) => {
+export function createTimelineActions(dispatch: Dispatch<TimelineHistoryAction>) {
+  const mutate = (recipe: (draft: Draft<TimelineState>) => void) => {
     dispatch({ type: 'mutate', recipe })
-  }, [dispatch])
+  }
 
-  const addMarker = useCallback((partial: Partial<Marker> & { tick: Tick }): string => {
+  const addMarker = (partial: Partial<Marker> & { tick: Tick }): string => {
     const id = uuidv4()
     mutate((draft) => {
       draft.markers.push(castDraft(materializeMarker(draft, id, partial)))
       extendTimeline(draft)
     })
     return id
-  }, [mutate])
+  }
 
-  const addMarkers = useCallback((partials: (Partial<Marker> & { tick: Tick })[]): string[] => {
+  const addMarkers = (partials: TimelinePasteMarker[]): string[] => {
     const ids = partials.map(() => uuidv4())
     mutate((draft) => {
       partials.forEach((partial, index) => {
@@ -333,54 +351,66 @@ export function useTimelineController(
       extendTimeline(draft)
     })
     return ids
-  }, [mutate])
+  }
 
-  const pasteMarkersWithAssets = useCallback((input: TimelinePasteInput): string[] => {
+  const pasteMarkersWithAssets = (input: TimelinePasteInput): string[] => {
     const prepared = createTimelinePasteAction(input)
     dispatch(prepared.action)
     return prepared.ids
-  }, [dispatch])
+  }
 
-  const removeMarkers = useCallback((ids: string[]) => {
+  const removeMarkers = (ids: string[]) => {
     const idSet = new Set(ids)
     mutate((draft) => {
       draft.markers = draft.markers.filter(marker => !idSet.has(marker.id))
     })
-  }, [mutate])
-  const removeMarker = useCallback((id: string) => removeMarkers([id]), [removeMarkers])
+  }
+  const removeMarker = (id: string) => removeMarkers([id])
 
-  const updateMarker = useCallback((id: string, patch: Partial<Marker>) => {
+  const updateMarker = (id: string, patch: Partial<Marker>) => {
     mutate((draft) => {
       const base = original(draft) ?? draft
       const index = base.markers.findIndex(item => item.id === id)
       if (index < 0) return
       const marker = draft.markers[index]
-      if (changesDuration(patch, marker)) resizeMarkerCurves(marker, patch.duration ?? 0)
-      Object.assign(marker, patch.action ? { ...patch, action: { ...patch.action } } : patch)
-      normalizeMarkerFields(marker)
+      applyMarkerPatch(marker, patch)
       if (!base.tracks.some(track => track.id === marker.trackId)) marker.trackId = base.tracks[0].id
       const markers = base.markers.slice()
       markers[index] = marker
       extendTimeline(draft, markers)
     })
-  }, [mutate])
+  }
 
-  const updateMarkers = useCallback((ids: string[], patch: Partial<Marker>) => {
+  const updateMarkers = (ids: string[], patch: Partial<Marker>) => {
     const idSet = new Set(ids)
     mutate((draft) => {
       for (const marker of draft.markers) {
         if (!idSet.has(marker.id)) continue
-        if (changesDuration(patch, marker)) resizeMarkerCurves(marker, patch.duration ?? 0)
-        Object.assign(marker, patch.action ? { ...patch, action: { ...patch.action } } : patch)
-        normalizeMarkerFields(marker)
+        applyMarkerPatch(marker, patch)
         if (!draft.tracks.some(track => track.id === marker.trackId)) marker.trackId = draft.tracks[0].id
       }
       extendTimeline(draft)
     })
-  }, [mutate])
+  }
 
-  const moveMarker = useCallback((id: string, tick: Tick) => updateMarker(id, { tick }), [updateMarker])
-  const moveMarkers = useCallback((positions: Map<string, Tick>) => {
+  const updateMarkerBatch = (patches: ReadonlyMap<string, Partial<Marker>>) => {
+    mutate((draft) => {
+      const base = original(draft) ?? draft
+      const trackIds = new Set(base.tracks.map(track => track.id))
+      const markers = base.markers.map((current, index) => {
+        const patch = patches.get(current.id)
+        if (!patch) return current
+        const marker = draft.markers[index]
+        applyMarkerPatch(marker, patch)
+        if (!trackIds.has(marker.trackId)) marker.trackId = base.tracks[0].id
+        return marker
+      })
+      extendTimeline(draft, markers)
+    })
+  }
+
+  const moveMarker = (id: string, tick: Tick) => updateMarker(id, { tick })
+  const moveMarkers = (positions: Map<string, Tick>) => {
     mutate((draft) => {
       for (const marker of draft.markers) {
         const tick = positions.get(marker.id)
@@ -388,9 +418,9 @@ export function useTimelineController(
       }
       extendTimeline(draft)
     })
-  }, [mutate])
+  }
 
-  const moveMarkersToTracks = useCallback((
+  const moveMarkersToTracks = (
     positions: Map<string, { tick: Tick, trackId: string, laneY?: number }>,
   ) => {
     mutate((draft) => {
@@ -413,9 +443,9 @@ export function useTimelineController(
       })
       extendTimeline(draft, markers)
     })
-  }, [mutate])
+  }
 
-  const addTrack = useCallback((afterId?: string): string => {
+  const addTrack = (afterId?: string): string => {
     const id = uuidv4()
     mutate((draft) => {
       const track = createDefaultTrack(id, draft.tracks.length)
@@ -424,9 +454,9 @@ export function useTimelineController(
       else draft.tracks.push(castDraft(track))
     })
     return id
-  }, [mutate])
+  }
 
-  const updateTrack = useCallback((id: string, patch: Partial<Omit<Track, 'id'>>) => {
+  const updateTrack = (id: string, patch: Partial<Omit<Track, 'id'>>) => {
     mutate((draft) => {
       const track = draft.tracks.find(item => item.id === id)
       if (!track) return
@@ -435,17 +465,17 @@ export function useTimelineController(
       track.gainDb = Math.max(-60, Math.min(12, track.gainDb))
       track.pan = Math.max(-1, Math.min(1, track.pan))
     })
-  }, [mutate])
+  }
 
-  const removeTrack = useCallback((id: string) => {
+  const removeTrack = (id: string) => {
     mutate((draft) => {
       if (draft.tracks.length <= 1) return
       draft.tracks = draft.tracks.filter(track => track.id !== id)
       draft.markers = draft.markers.filter(marker => marker.trackId !== id)
     })
-  }, [mutate])
+  }
 
-  const duplicateTrack = useCallback((id: string): string => {
+  const duplicateTrack = (id: string): string => {
     const newId = uuidv4()
     mutate((draft) => {
       const index = draft.tracks.findIndex(track => track.id === id)
@@ -466,21 +496,21 @@ export function useTimelineController(
           trackId: newId,
           action: marker.action ? { ...marker.action } : undefined,
         }))
-      draft.markers.push(...copies)
+      for (const marker of copies) draft.markers.push(marker)
     })
     return newId
-  }, [mutate])
+  }
 
-  const reorderTrack = useCallback((id: string, toIndex: number) => {
+  const reorderTrack = (id: string, toIndex: number) => {
     mutate((draft) => {
       const from = draft.tracks.findIndex(track => track.id === id)
       if (from < 0) return
       const [track] = draft.tracks.splice(from, 1)
       draft.tracks.splice(Math.max(0, Math.min(draft.tracks.length, toIndex)), 0, track)
     })
-  }, [mutate])
+  }
 
-  const addReferenceAudio = useCallback((track: Omit<ReferenceAudioTrack, 'id' | 'color'>): string => {
+  const addReferenceAudio = (track: Omit<ReferenceAudioTrack, 'id' | 'color'>): string => {
     const id = uuidv4()
     mutate((draft) => {
       const references = draft.referenceAudio ?? (draft.referenceAudio = [])
@@ -492,9 +522,9 @@ export function useTimelineController(
       extendTimeline(draft)
     })
     return id
-  }, [mutate])
+  }
 
-  const updateReferenceAudio = useCallback((id: string, patch: Partial<ReferenceAudioTrack>) => {
+  const updateReferenceAudio = (id: string, patch: Partial<ReferenceAudioTrack>) => {
     mutate((draft) => {
       const track = draft.referenceAudio?.find(item => item.id === id)
       if (!track) return
@@ -505,16 +535,16 @@ export function useTimelineController(
       track.pan = Math.max(-1, Math.min(1, track.pan))
       extendTimeline(draft)
     })
-  }, [mutate])
+  }
 
-  const removeReferenceAudio = useCallback((id: string) => {
+  const removeReferenceAudio = (id: string) => {
     mutate((draft) => {
       if (!draft.referenceAudio?.some(track => track.id === id)) return
       draft.referenceAudio = draft.referenceAudio.filter(track => track.id !== id)
     })
-  }, [mutate])
+  }
 
-  const setSettings = useCallback((patch: Partial<TimelineSettings>) => {
+  const setSettings = (patch: Partial<TimelineSettings>) => {
     mutate((draft) => {
       const previousFallback = {
         bpm: draft.settings.bpm,
@@ -555,10 +585,10 @@ export function useTimelineController(
       }
       extendTimeline(draft, original(draft)?.markers ?? draft.markers)
     })
-  }, [mutate])
+  }
 
   /** Replaces the complete map as one history entry and leaves unrelated project data untouched. */
-  const setTempoMap = useCallback((events: readonly TempoMapEvent[]) => {
+  const setTempoMap = (events: readonly TempoMapEvent[]) => {
     const input = events.map(event => ({
       ...event,
       ...(event.meter === undefined ? {} : { meter: { ...event.meter } }),
@@ -570,10 +600,10 @@ export function useTimelineController(
       draft.settings.timeSignature = castDraft({ ...normalized[0].meter! })
       extendTimeline(draft)
     })
-  }, [mutate])
+  }
 
   /** Applies editable song credits and finite-loop settings as one undoable project edit. */
-  const setSongMetadataAndLoop = useCallback((
+  const setSongMetadataAndLoop = (
     metadata: SongMetadata,
     loop: TimelineSettings['loop'],
   ) => {
@@ -598,17 +628,17 @@ export function useTimelineController(
         ),
       }
     })
-  }, [mutate])
+  }
 
-  const setMaster = useCallback((patch: Partial<MasterBus>) => {
+  const setMaster = (patch: Partial<MasterBus>) => {
     mutate((draft) => {
       Object.assign(draft.master, patch)
       draft.master.gainDb = Math.max(-60, Math.min(12, draft.master.gainDb))
       draft.master.limiterCeilingDb = Math.max(-12, Math.min(0, draft.master.limiterCeilingDb))
     })
-  }, [mutate])
+  }
 
-  const setLength = useCallback((lengthTicks: number) => {
+  const setLength = (lengthTicks: number) => {
     mutate((draft) => {
       const required = getTimelineLengthTicks(
         draft.markers,
@@ -618,23 +648,24 @@ export function useTimelineController(
         draft.tempoMap ?? [],
       )
       draft.lengthTicks = Math.max(required, Math.trunc(lengthTicks))
+      draft.settings.loop.startTick = Math.min(draft.settings.loop.startTick, draft.lengthTicks - 1)
       draft.settings.loop.endTick = Math.min(draft.settings.loop.endTick, draft.lengthTicks)
     })
-  }, [mutate])
+  }
 
-  const setTargetVersion = useCallback((targetVersion: string) => {
+  const setTargetVersion = (targetVersion: string) => {
     mutate((draft) => {
       draft.targetVersion = targetVersion
     })
-  }, [mutate])
+  }
 
-  const rerollRandomSeed = useCallback(() => {
+  const rerollRandomSeed = () => {
     mutate((draft) => {
       draft.randomSeed = (draft.randomSeed + 0x9e3779b9) >>> 0
     })
-  }, [mutate])
+  }
 
-  const applyState = useCallback((state: TimelineState) => {
+  const applyState = (state: TimelineState) => {
     mutate((draft) => {
       const base = original(draft) ?? draft
       const { markers, ...rest } = state
@@ -647,23 +678,20 @@ export function useTimelineController(
         ))
       }
     })
-  }, [mutate])
+  }
 
-  const replaceAll = useCallback((state: TimelineState) => dispatch({ type: 'replace', state }), [dispatch])
-  const newProject = useCallback((): TimelineState => {
+  const replaceAll = (state: TimelineState) => dispatch({ type: 'replace', state })
+  const newProject = (): TimelineState => {
     const state = createDefaultTimelineState()
     dispatch({ type: 'replace', state })
     return state
-  }, [dispatch])
-  const beginTransaction = useCallback(() => dispatch({ type: 'beginTx' }), [dispatch])
-  const commitTransaction = useCallback(() => dispatch({ type: 'commitTx' }), [dispatch])
-  const undo = useCallback(() => dispatch({ type: 'undo' }), [dispatch])
-  const redo = useCallback(() => dispatch({ type: 'redo' }), [dispatch])
+  }
+  const beginTransaction = () => dispatch({ type: 'beginTx' })
+  const commitTransaction = () => dispatch({ type: 'commitTx' })
+  const undo = () => dispatch({ type: 'undo' })
+  const redo = () => dispatch({ type: 'redo' })
 
-  return useMemo(() => ({
-    state: history.current,
-    canUndo: history.past.length > 0,
-    canRedo: history.future.length > 0,
+  return {
     addMarker,
     addMarkers,
     pasteMarkersWithAssets,
@@ -674,6 +702,7 @@ export function useTimelineController(
     moveMarkersToTracks,
     updateMarker,
     updateMarkers,
+    updateMarkerBatch,
     addTrack,
     updateTrack,
     removeTrack,
@@ -696,15 +725,22 @@ export function useTimelineController(
     commitTransaction,
     undo,
     redo,
-  }), [
-    history,
-    addMarker, addMarkers, pasteMarkersWithAssets, removeMarker, removeMarkers, moveMarker, moveMarkers,
-    moveMarkersToTracks, updateMarker, updateMarkers, addTrack, updateTrack,
-    removeTrack, duplicateTrack, reorderTrack, addReferenceAudio, updateReferenceAudio,
-    removeReferenceAudio, setSettings, setTempoMap, setSongMetadataAndLoop, setMaster, setLength,
-    setTargetVersion, rerollRandomSeed, applyState, replaceAll, newProject, beginTransaction,
-    commitTransaction, undo, redo,
-  ])
+  }
+}
+
+export type TimelineActions = ReturnType<typeof createTimelineActions>
+
+export function useTimelineController(
+  history: TimelineHistory,
+  dispatch: Dispatch<TimelineHistoryAction>,
+) {
+  const actions = useMemo(() => createTimelineActions(dispatch), [dispatch])
+  return useMemo(() => ({
+    ...actions,
+    state: history.current,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
+  }), [actions, history])
 }
 
 export type TimelineController = ReturnType<typeof useTimelineController>
