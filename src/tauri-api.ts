@@ -254,7 +254,7 @@ const previewApi: Sandbox = {
     onProgress: async () => () => undefined,
   },
   commandExport: {
-    save: async () => ({ ok: false, error: 'Data pack export requires the desktop app.' }),
+    save: async () => ({ ok: false, error: 'Minecraft command export requires the desktop app.' }),
   },
   noteBlockBuild: {
     save: async () => ({ ok: false, error: 'Note-block build export requires the desktop app.' }),

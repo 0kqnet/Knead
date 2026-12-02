@@ -1423,6 +1423,7 @@ enum CommandExportKind {
     #[default]
     DataPack,
     ResourcePack,
+    Mcfunction,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1529,46 +1530,80 @@ fn build_command_export_zip(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, 
         .map_err(|error| error.to_string())
 }
 
+fn encode_command_export(
+    kind: CommandExportKind,
+    files: HashMap<String, CommandExportFilePayload>,
+) -> Result<Vec<u8>, String> {
+    let max_total_bytes = match kind {
+        CommandExportKind::DataPack => MAX_COMMAND_DATA_PACK_TOTAL_BYTES,
+        CommandExportKind::ResourcePack => MAX_COMMAND_RESOURCE_PACK_TOTAL_BYTES,
+        CommandExportKind::Mcfunction => MAX_COMMAND_EXPORT_FILE_BYTES,
+    };
+    if kind == CommandExportKind::Mcfunction
+        && (files.len() != 1
+            || !files.iter().all(|(path, payload)| {
+                path.ends_with(".mcfunction")
+                    && !path.contains('/')
+                    && matches!(payload, CommandExportFilePayload::Text(_))
+            }))
+    {
+        return Err("Expected a single mcfunction text file".to_string());
+    }
+    let mut entries = decode_command_export_files_with_limits(
+        files,
+        MAX_COMMAND_EXPORT_FILE_BYTES,
+        max_total_bytes,
+    )?;
+    if kind == CommandExportKind::Mcfunction {
+        return entries
+            .pop()
+            .map(|(_, contents)| contents)
+            .ok_or_else(|| "Missing mcfunction contents".to_string());
+    }
+    build_command_export_zip(entries)
+}
+
 #[tauri::command]
 async fn command_export_save(
     app: AppHandle,
     window: WebviewWindow,
     request: CommandExportRequest,
 ) -> Result<Value, String> {
-    let max_total_bytes = match request.kind {
-        CommandExportKind::DataPack => MAX_COMMAND_DATA_PACK_TOTAL_BYTES,
-        CommandExportKind::ResourcePack => MAX_COMMAND_RESOURCE_PACK_TOTAL_BYTES,
-    };
-    let entries = match decode_command_export_files_with_limits(
-        request.files,
-        MAX_COMMAND_EXPORT_FILE_BYTES,
-        max_total_bytes,
-    ) {
-        Ok(entries) => entries,
-        Err(error) => return Ok(json!({ "ok": false, "error": error })),
-    };
-    let archive_bytes = match build_command_export_zip(entries) {
+    let bytes = match encode_command_export(request.kind, request.files) {
         Ok(bytes) => bytes,
         Err(error) => return Ok(json!({ "ok": false, "error": error })),
+    };
+    let (title, filter_name, extension, fallback_name) = match request.kind {
+        CommandExportKind::DataPack => (
+            "Minecraft データパックを書き出し",
+            "Data Pack",
+            "zip",
+            "knead-show.zip",
+        ),
+        CommandExportKind::ResourcePack => (
+            "Minecraft リソースパックを書き出し",
+            "Resource Pack",
+            "zip",
+            "knead-show-resources.zip",
+        ),
+        CommandExportKind::Mcfunction => (
+            "Minecraft mcfunctionを書き出し",
+            "Minecraft Function",
+            "mcfunction",
+            "knead-show.mcfunction",
+        ),
     };
     let default_name = Path::new(&request.default_name)
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
-        .unwrap_or(match request.kind {
-            CommandExportKind::DataPack => "knead-show.zip",
-            CommandExportKind::ResourcePack => "knead-show-resources.zip",
-        });
-    let (title, filter_name) = match request.kind {
-        CommandExportKind::DataPack => ("Minecraft データパックを書き出し", "Data Pack"),
-        CommandExportKind::ResourcePack => ("Minecraft リソースパックを書き出し", "Resource Pack"),
-    };
+        .unwrap_or(fallback_name);
     let Some(file) = app
         .dialog()
         .file()
         .set_parent(&window)
         .set_title(title)
-        .add_filter(filter_name, &["zip"])
+        .add_filter(filter_name, &[extension])
         .set_file_name(default_name)
         .blocking_save_file()
     else {
@@ -1579,9 +1614,9 @@ async fn command_export_save(
         Err(error) => return Ok(json!({ "ok": false, "error": error.to_string() })),
     };
     if path.extension().is_none() {
-        path.set_extension("zip");
+        path.set_extension(extension);
     }
-    if let Err(error) = write_user_file_safely(&path, &archive_bytes) {
+    if let Err(error) = write_user_file_safely(&path, &bytes) {
         return Ok(json!({ "ok": false, "error": error }));
     }
     Ok(ok_path(&path))
@@ -4580,6 +4615,31 @@ mod tests {
             .read_to_end(&mut binary)
             .expect("binary entry should read");
         assert_eq!(binary, vec![0, 1, 2, 255]);
+    }
+
+    #[test]
+    fn command_export_mcfunction_writes_a_single_utf8_text_file() {
+        let contents = "execute if score #再生 clock matches 0 run say start\n";
+        let request: CommandExportRequest = serde_json::from_value(json!({
+            "kind": "mcfunction",
+            "defaultName": "show.mcfunction",
+            "files": { "show.mcfunction": contents }
+        }))
+        .expect("mcfunction request should deserialize");
+        let bytes = encode_command_export(request.kind, request.files).expect("valid mcfunction");
+        assert_eq!(bytes, contents.as_bytes());
+
+        let files = HashMap::from([
+            (
+                "show.mcfunction".to_string(),
+                CommandExportFilePayload::Text(contents.to_string()),
+            ),
+            (
+                "other.mcfunction".to_string(),
+                CommandExportFilePayload::Text(contents.to_string()),
+            ),
+        ]);
+        assert!(encode_command_export(CommandExportKind::Mcfunction, files).is_err());
     }
 
     #[test]

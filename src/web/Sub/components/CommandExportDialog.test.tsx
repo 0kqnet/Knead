@@ -11,8 +11,15 @@ import { CommandExportDialog } from './CommandExportDialog'
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, values?: { path?: string }) => ({
-      'studio.command_export': 'Minecraft Data Pack Export',
+      'studio.command_export': 'Minecraft Command Export',
       'studio.command_export_description': 'Export a show.',
+      'studio.command_export_format': 'Export format',
+      'studio.command_format_mcfunction': 'Standalone mcfunction',
+      'studio.command_score_holder': 'Scoreboard player',
+      'studio.command_score_objective': 'Scoreboard objective',
+      'studio.command_function_preview': 'mcfunction preview',
+      'studio.command_copy_full': 'Copy full text',
+      'studio.export_mcfunction': 'Export mcfunction',
       'studio.command_audience': 'Audience',
       'studio.audience_all': 'All players',
       'studio.audience_nearby': 'Nearby players',
@@ -130,7 +137,7 @@ describe('CommandExportDialog', () => {
   it('exposes a named modal, takes initial focus, and closes with Escape', async () => {
     const onClose = vi.fn()
     renderDialog(project(), onClose)
-    const dialog = screen.getByRole('dialog', { name: 'Minecraft Data Pack Export' })
+    const dialog = screen.getByRole('dialog', { name: 'Minecraft Command Export' })
     const initial = dialog.querySelector<HTMLElement>('[data-dialog-initial-focus]')
     await waitFor(() => expect(document.activeElement).toBe(initial))
     fireEvent.keyDown(dialog, { key: 'Escape' })
@@ -157,6 +164,54 @@ describe('CommandExportDialog', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
     expect(writeText.mock.calls[0][0]).toContain('/function knead_show:pause')
     expect(writeText.mock.calls[0][0]).toContain('/function knead_show:uninstall')
+  })
+
+  it('copies and saves the same complete mcfunction using the configured scoreboard', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const save = vi.fn<(request: CommandExportRequest) => Promise<{ ok: true, path: string }>>()
+      .mockResolvedValue({ ok: true, path: 'C:\\Shows\\my_show.mcfunction' })
+    vi.stubGlobal('myAPI', { commandExport: { save } })
+    const state = project()
+    state.targetVersion = ''
+    state.markers.push({ ...state.markers[0], id: 'second', tick: 12 })
+    renderDialog(state)
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Export format' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Standalone mcfunction' }))
+    fireEvent.change(screen.getByLabelText('Scoreboard player'), { target: { value: '#Show' } })
+    const objective = screen.getByLabelText('Scoreboard objective')
+    fireEvent.change(objective, { target: { value: 'Show.Tick' } })
+
+    await waitForEnabledButton('Copy full text')
+    const preview = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'mcfunction preview' })
+    expect(preview.value).toContain('execute if score #Show Show.Tick matches 0 run ')
+    expect(preview.value).toContain('execute if score #Show Show.Tick matches 12 run ')
+
+    fireEvent.change(objective, { target: { value: 'invalid objective' } })
+    expect(objective.getAttribute('aria-invalid')).toBe('true')
+    expect(preview.value).toBe('')
+    expect(screen.getByRole('button', { name: 'Copy full text' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: 'Export mcfunction' })).toHaveProperty('disabled', true)
+
+    fireEvent.change(objective, { target: { value: 'Song.Tick' } })
+    fireEvent.click(await waitForEnabledButton('Copy full text'))
+    expect(preview.value).toContain('execute if score #Show Song.Tick matches 12 run ')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(preview.value)
+    fireEvent.click(await waitForEnabledButton('Export mcfunction'))
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      kind: 'mcfunction',
+      defaultName: 'my_show.mcfunction',
+      files: { 'my_show.mcfunction': preview.value },
+    })
+    expect(screen.queryByRole('button', { name: 'Export ZIP' })).toBeNull()
+    expect(JSON.parse(localStorage.getItem('studio.commandExportOptions') ?? '{}')).toMatchObject({
+      format: 'mcfunction',
+      score: { holder: '#Show', objective: 'Song.Tick' },
+    })
   })
 
   it('persists repeat and nearby options into the exported data pack', async () => {

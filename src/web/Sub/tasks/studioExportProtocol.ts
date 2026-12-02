@@ -1,5 +1,7 @@
 import type { TimelineState } from '../types/timeline'
-import type { CommandExportOptions, CommandExportResult } from '../utils/commandExport'
+import type {
+  CommandExportOptions, CommandExportResult, CommandFunctionExportResult, CommandFunctionScore,
+} from '../utils/commandExport'
 import type { NoteBlockBuildOptions, NoteBlockBuildResult } from '../utils/noteBlockBuild'
 import type { GenerationStage } from '../utils/generationProgress'
 
@@ -7,6 +9,7 @@ export interface StudioExportRequestMap {
   'command': {
     project: TimelineState
     options: CommandExportOptions
+    score?: CommandFunctionScore
   }
   'note-block-build': {
     project: TimelineState
@@ -15,7 +18,7 @@ export interface StudioExportRequestMap {
 }
 
 export interface StudioExportResultMap {
-  'command': CommandExportResult
+  'command': CommandExportResult | CommandFunctionExportResult
   'note-block-build': NoteBlockBuildResult
 }
 

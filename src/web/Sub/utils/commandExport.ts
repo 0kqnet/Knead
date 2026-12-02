@@ -66,6 +66,16 @@ export interface CommandExportOptions {
   visualizerColorMapping: CommandVisualizerColorMapping
 }
 
+export interface CommandFunctionScore {
+  holder: string
+  objective: string
+}
+
+export const DEFAULT_COMMAND_FUNCTION_SCORE: CommandFunctionScore = {
+  holder: '#tick',
+  objective: 'knead_tick',
+}
+
 export type CommandExportFilePayload = string | { encoding: 'base64', data: string }
 
 export interface CommandCompanionResourcePack {
@@ -77,19 +87,26 @@ export interface CommandCompanionResourcePack {
   byteLength: number
 }
 
-export interface CommandExportResult {
-  files: Record<string, string>
+interface CommandExportSummary {
   eventCount: number
   skippedEventCount: number
   durationTicks: number
+  warnings: CommandExportWarning[]
+  diagnostics: CommandExportDiagnostic[]
+}
+
+export interface CommandFunctionExportResult extends CommandExportSummary {
+  contents: string
+}
+
+export interface CommandExportResult extends CommandExportSummary {
+  files: Record<string, string>
   installCommand: string
   startCommand: string
   pauseCommand: string
   resumeCommand: string
   stopCommand: string
   uninstallCommand: string
-  warnings: CommandExportWarning[]
-  diagnostics: CommandExportDiagnostic[]
   report: CommandExportReport
   /** Separate client-side pack; install it alongside the generated data pack. */
   resourcePack: CommandCompanionResourcePack | null
@@ -507,21 +524,42 @@ function commandClockMode(version: string): CommandClockMode {
 }
 
 /**
- * Java Edition 1.13 introduced the modern execute chain and local `^ ^ ^`
- * coordinates used by listener-relative panning.
- * Source: https://www.minecraft.net/en-us/article/minecraft-snapshot-18w02a
+ * Java 1.13 added `execute if score ... matches` and local coordinates in 18w02a.
+ * https://www.minecraft.net/en-us/article/minecraft-snapshot-18w02a
  */
-export function supportsListenerRelativePan(version: string): boolean {
+function modernExecuteSupport(version: string): boolean | undefined {
   const parsed = parseVersion(version.trim())
-  if (!parsed) return false
-  if (parsed.kind === 'snapshot') {
-    return parsed.year > 18
-      || (parsed.year === 18 && (
-        parsed.releaseNumber > 2
-        || (parsed.releaseNumber === 2 && parsed.letter.localeCompare('a') >= 0)
-      ))
-  }
+  if (!parsed) return undefined
+  if (parsed.kind === 'snapshot') return snapshotAtLeast(parsed, 18, 2)
   return parsed.major > 1 || (parsed.major === 1 && parsed.minor >= 13)
+}
+
+export function supportsListenerRelativePan(version: string): boolean {
+  return modernExecuteSupport(version) ?? false
+}
+
+export function supportsCommandFunctionExport(version: string): boolean {
+  // Untargeted projects use the modern command syntax, as in data-pack export.
+  return modernExecuteSupport(version) ?? true
+}
+
+export function validateCommandFunctionScore(score: CommandFunctionScore, version: string) {
+  const holder = score.holder.trim()
+  const objective = score.objective.trim()
+  const singleSelector = /^@[prs]$/.test(holder)
+  const literalName = !holder.startsWith('@') && holder !== '*' && /^[^\s\p{Cc}]+$/u.test(holder)
+  const parsed = parseVersion(version.trim())
+  // Length limits were removed in Java 1.18 snapshot 21w37a.
+  const legacyNameLimits = parsed?.kind === 'snapshot'
+    ? !snapshotAtLeast(parsed, 21, 37)
+    : parsed?.major === 1 && parsed.minor < 18
+  return {
+    holder,
+    objective,
+    holderValid: (singleSelector || literalName) && (!legacyNameLimits || holder.length <= 40),
+    objectiveValid: /^[A-Za-z0-9_.+-]+$/.test(objective) && (!legacyNameLimits || objective.length <= 16),
+    legacyNameLimits,
+  }
 }
 
 function commandNumber(value: number): string {
@@ -1044,13 +1082,19 @@ function addDispatchFiles(
   writeNode('runtime/dispatch', eventTicks)
 }
 
-export function generateCommandDatapack(
+function prepareCommandExport(
   project: TimelineState,
   rawOptions: CommandExportOptions,
+  format: 'data-pack' | 'mcfunction',
   progressContext?: GenerationProgressContext,
-): CommandExportResult {
+) {
   generationCheckpoint(progressContext, 0.02, 'preparing')
-  const options = { ...rawOptions, namespace: sanitizeNamespace(rawOptions.namespace) }
+  const standalone = format === 'mcfunction'
+  const options: CommandExportOptions = {
+    ...rawOptions,
+    namespace: sanitizeNamespace(rawOptions.namespace),
+    ...(standalone ? { loopPlayback: false, visualizerType: 'off' } : {}),
+  }
   const selectedRange = rangeFor(project, options.range)
   const rangeStart = selectedRange.start
   const rangeEnd = selectedRange.end
@@ -1082,7 +1126,6 @@ export function generateCommandDatapack(
   const finiteLoopCount = options.loopPlayback && options.range === 'loop'
     ? Math.max(0, Math.min(0xff, Math.trunc(project.settings.loop.maxLoopCount ?? 0)))
     : 0
-  const visualTag = `knv_${stableHash(options.namespace)}`
   const tracks = new Map(project.tracks.map(track => [track.id, track]))
   const trackIndices = new Map(project.tracks.map((track, index) => [track.id, index]))
   const selectedPlayMarkers = project.markers.filter((marker) => {
@@ -1094,11 +1137,12 @@ export function generateCommandDatapack(
       && (options.includeMutedTracks || isTrackAudible(track, project.tracks)),
     )
   })
-  const selectedSoundIds = new Set(selectedPlayMarkers.map(marker => marker.soundId))
-  const companion = buildCompanionResourcePack(project, options, selectedSoundIds)
+  const companion = standalone
+    ? null
+    : buildCompanionResourcePack(project, options, new Set(selectedPlayMarkers.map(marker => marker.soundId)))
   generationCheckpoint(progressContext, 0.14, 'analyzing')
   const effectiveSoundId = (marker: Readonly<Marker>, firingIndex: number): string => {
-    const alias = companion.aliases.get(marker.soundId)
+    const alias = companion?.aliases.get(marker.soundId)
     if (!alias) return marker.soundId
     const variantIndex = marker.variantIndex >= 0
       ? marker.variantIndex
@@ -1117,7 +1161,7 @@ export function generateCommandDatapack(
       && track
       && (options.includeMutedTracks || isTrackAudible(track, project.tracks))
     ) {
-      const alias = companion.aliases.get(marker.soundId)
+      const alias = companion?.aliases.get(marker.soundId)
       if (alias) {
         if (marker.variantIndex >= 0) {
           const soundId = alias.variantEventIds[marker.variantIndex] ?? marker.soundId
@@ -1289,7 +1333,7 @@ export function generateCommandDatapack(
   if (panOptions.clamped) warnings.add('listenerPanOptionsClamped')
   const unpreservedFixedMarkers = selectedPlayMarkers.filter((marker) => {
     if (marker.variantIndex < 0) return false
-    const alias = companion.aliases.get(marker.soundId)
+    const alias = companion?.aliases.get(marker.soundId)
     return !alias?.variantEventIds[marker.variantIndex]
   })
   if (unpreservedFixedMarkers.length > 0) warnings.add('fixedVariant')
@@ -1426,7 +1470,9 @@ export function generateCommandDatapack(
       severity: 'warning',
       disposition: 'degraded',
       feature: 'timing',
-      message: 'The data pack rounds playback times to the Minecraft 20 TPS command grid.',
+      message: standalone
+        ? 'Playback times are rounded to the Minecraft 20 TPS command grid.'
+        : 'The data pack rounds playback times to the Minecraft 20 TPS command grid.',
     }, [...roundedTimingMarkerIds])
   }
   if ((project.tempoMap?.length ?? 0) > 1) {
@@ -1445,13 +1491,15 @@ export function generateCommandDatapack(
       severity: 'warning',
       disposition: 'omitted',
       feature: 'reference-audio',
-      message: 'Reference audio tracks are not included in a Minecraft data pack.',
+      message: standalone
+        ? 'Reference audio tracks cannot be exported as Minecraft commands.'
+        : 'Reference audio tracks are not included in a Minecraft data pack.',
     }, undefined, referenceAudio.map(track => track.id))
   }
   const customSoundIds = new Set((project.customAudio ?? []).map(asset => asset.soundId))
   const customAudioMarkers = selectedPlayMarkers.filter(marker => customSoundIds.has(marker.soundId))
   const fullyCompanionedMarkers = customAudioMarkers.filter((marker) => {
-    const alias = companion.aliases.get(marker.soundId)
+    const alias = companion?.aliases.get(marker.soundId)
     if (!alias) return false
     return marker.variantIndex >= 0
       ? alias.variantEventIds[marker.variantIndex] !== undefined
@@ -1475,11 +1523,13 @@ export function generateCommandDatapack(
       severity: 'warning',
       disposition: 'degraded',
       feature: 'custom-audio',
-      message: 'One or more custom variants could not be included; those firings keep their original sound ID and require an external compatible resource pack.',
+      message: standalone
+        ? 'Custom sounds keep their original IDs and require a resource pack that provides those IDs.'
+        : 'One or more custom variants could not be included; those firings keep their original sound ID and require an external compatible resource pack.',
     }, incompleteCompanionMarkers.map(marker => marker.id))
   }
   const markersForOmission = (reason: CompanionAudioOmission): string[] => {
-    const affected = companion.omittedSoundIds.get(reason)
+    const affected = companion?.omittedSoundIds.get(reason)
     return affected
       ? customAudioMarkers.filter(marker => affected.has(marker.soundId)).map(marker => marker.id)
       : []
@@ -1502,7 +1552,7 @@ export function generateCommandDatapack(
     }, markerIds)
   }
   const metadataAdjustedMarkers = customAudioMarkers
-    .filter(marker => companion.metadataAdjustedSoundIds.has(marker.soundId))
+    .filter(marker => companion?.metadataAdjustedSoundIds.has(marker.soundId))
   if (metadataAdjustedMarkers.length > 0) {
     addDiagnostic({
       code: 'command.custom_audio.metadata_clamped',
@@ -1514,7 +1564,7 @@ export function generateCommandDatapack(
   }
   const fixedAliasMarkers = customAudioMarkers.filter(marker => (
     marker.variantIndex >= 0
-    && companion.aliases.get(marker.soundId)?.variantEventIds[marker.variantIndex] !== undefined
+    && companion?.aliases.get(marker.soundId)?.variantEventIds[marker.variantIndex] !== undefined
   ))
   if (fixedAliasMarkers.length > 0) {
     addDiagnostic({
@@ -1526,7 +1576,7 @@ export function generateCommandDatapack(
     }, fixedAliasMarkers.map(marker => marker.id))
   }
   const deterministicAliasMarkers = customAudioMarkers.filter((marker) => {
-    const alias = companion.aliases.get(marker.soundId)
+    const alias = companion?.aliases.get(marker.soundId)
     return marker.variantIndex < 0 && !!alias && alias.variantEventIds.length > 0
       && alias.variantEventIds.every(Boolean)
   })
@@ -1559,7 +1609,7 @@ export function generateCommandDatapack(
         : 'The selected range repeats indefinitely.',
     })
   }
-  if (rawOptions.namespace !== options.namespace) {
+  if (!standalone && rawOptions.namespace !== options.namespace) {
     addDiagnostic({
       code: 'command.namespace.normalized',
       severity: 'warning',
@@ -1605,7 +1655,7 @@ export function generateCommandDatapack(
           code: 'command.sound_id.invalid_omitted', severity: 'error', disposition: 'omitted', feature: 'validation',
           message: 'Markers with invalid or unsafe sound IDs were omitted.',
         }, selectedPlayMarkers.filter((marker) => {
-          const alias = companion.aliases.get(marker.soundId)
+          const alias = companion?.aliases.get(marker.soundId)
           if (!alias) return !RESOURCE_LOCATION.test(marker.soundId)
           if (marker.variantIndex >= 0) {
             return !RESOURCE_LOCATION.test(alias.variantEventIds[marker.variantIndex] ?? marker.soundId)
@@ -1671,7 +1721,7 @@ export function generateCommandDatapack(
     }
   }
   diagnostics.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
-  if (companion.resourcePack) {
+  if (companion?.resourcePack) {
     const resourceReport = JSON.stringify({
       schemaVersion: COMMAND_EXPORT_REPORT_SCHEMA_VERSION,
       generator: 'Knead Studio',
@@ -1702,6 +1752,49 @@ export function generateCommandDatapack(
     diagnostics,
   }
 
+  return {
+    options, events, report, warnings: Array.from(warnings), resourcePack: companion?.resourcePack ?? null,
+    panOptions, visualizer, legacyVisualizer, finiteLoopCount, source, target, position,
+  }
+}
+
+export function generateCommandFunction(
+  project: TimelineState,
+  options: CommandExportOptions,
+  score: CommandFunctionScore,
+  progressContext?: GenerationProgressContext,
+): CommandFunctionExportResult {
+  if (!supportsCommandFunctionExport(project.targetVersion)) {
+    throw new Error('Standalone mcfunction export requires Minecraft Java Edition 1.13 or newer')
+  }
+  const { holder, objective, holderValid, objectiveValid } = validateCommandFunctionScore(score, project.targetVersion)
+  if (!holderValid || !objectiveValid) throw new Error('Invalid scoreboard player or objective')
+
+  const { events, report, warnings } = prepareCommandExport(project, options, 'mcfunction', progressContext)
+  const lines: string[] = []
+  events.forEach(({ tick, command }, index) => {
+    if ((index & 0x7ff) === 0) {
+      generationCheckpoint(progressContext, 0.7 + 0.28 * (index / events.length), 'writing-files')
+    }
+    lines.push(`execute if score ${holder} ${objective} matches ${tick} run ${command}`)
+  })
+  const contents = lines.length > 0 ? lines.join('\n') + '\n' : '# No events in the selected range\n'
+  generationCheckpoint(progressContext, 1, 'complete')
+  return { ...report.summary, diagnostics: report.diagnostics, warnings, contents }
+}
+
+export function generateCommandDatapack(
+  project: TimelineState,
+  rawOptions: CommandExportOptions,
+  progressContext?: GenerationProgressContext,
+): CommandExportResult {
+  const {
+    options, events, report, warnings, resourcePack, panOptions, visualizer,
+    legacyVisualizer, finiteLoopCount, source, target, position,
+  } = prepareCommandExport(project, rawOptions, 'data-pack', progressContext)
+  const { durationTicks } = report.summary
+  const visualizerEnabled = visualizer.type !== 'off'
+  const visualTag = `knv_${stableHash(options.namespace)}`
   generationCheckpoint(progressContext, 0.7, 'writing-files')
 
   const functionDir = modernDirectoryLayout(project.targetVersion) ? 'function' : 'functions'
@@ -1921,18 +2014,16 @@ export function generateCommandDatapack(
   generationCheckpoint(progressContext, 1, 'complete')
   return {
     files,
-    eventCount: events.length,
-    skippedEventCount,
-    durationTicks,
+    ...report.summary,
     installCommand,
     startCommand,
     pauseCommand,
     resumeCommand,
     stopCommand,
     uninstallCommand,
-    warnings: Array.from(warnings),
-    diagnostics,
+    warnings,
+    diagnostics: report.diagnostics,
     report,
-    resourcePack: companion.resourcePack,
+    resourcePack,
   }
 }

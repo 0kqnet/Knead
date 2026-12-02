@@ -5,6 +5,7 @@ import {
   DEFAULT_COMMAND_EXPORT_OPTIONS,
   MAX_COMMAND_EXPORT_EVENTS,
   generateCommandDatapack,
+  generateCommandFunction,
   inferPackFormat,
   inferResourcePackFormat,
   sanitizeNamespace,
@@ -52,6 +53,57 @@ const VISUALIZER_GOLDENS: Record<EnabledCommandVisualizer, readonly [string, str
   fountain: ['summon minecraft:falling_block ~ ~ ~', 'Motion:[0.32d,0.62d,0d]'],
   rittaiOnkyou: ['summon minecraft:falling_block ~1 ~2 ~1.44', 'Motion:[0d,-0.22d,0.12d]'],
 }
+
+describe('standalone mcfunction export', () => {
+  it('writes selected events at their converted ticks and leaves transport to the caller', () => {
+    const state = project()
+    state.settings.ticksPerQuarter = 4
+    state.settings.bpm = 150
+    state.settings.loop = { enabled: true, startTick: 4, endTick: 10 }
+    state.tempoMap = [{ tick: 6, bpm: 450 }]
+    state.markers = [
+      { ...state.markers[0], tick: 4, duration: 2, soundId: 'show:harp' },
+      {
+        ...state.markers[0], id: 'stop', tick: 7, soundId: '',
+        action: { type: 'sound-stop', scope: 'all' },
+      },
+      { ...state.markers[0], id: 'outside', tick: 10, duration: 0 },
+    ]
+    state.customAudio = [{
+      soundId: 'show:harp', fileName: 'harp.ogg', mimeType: 'audio/ogg',
+      dataBase64: oggVorbisHeaderBase64(), byteLength: 58, fingerprint: 'a'.repeat(64), pitch: 1,
+    }]
+    const result = generateCommandFunction(state, {
+      ...DEFAULT_COMMAND_EXPORT_OPTIONS, range: 'loop', loopPlayback: true, visualizerType: 'fountain',
+    }, { holder: '#Show', objective: 'Show.Tick' })
+
+    expect(result.durationTicks).toBe(7)
+    expect(result.eventCount).toBe(3)
+    expect(result.contents).toBe([
+      'execute if score #Show Show.Tick matches 0 run execute positioned ~ ~ ~ run playsound show:harp master @a ~ ~ ~ 0.5 1.25 0',
+      'execute if score #Show Show.Tick matches 4 run execute positioned ~ ~ ~ run playsound show:harp master @a ~ ~ ~ 0.5 1.25 0',
+      'execute if score #Show Show.Tick matches 5 run execute positioned ~ ~ ~ run stopsound @a master',
+      '',
+    ].join('\n'))
+    expect(result.diagnostics.some(item => item.code === 'command.custom_audio.resource_pack_required')).toBe(true)
+  })
+
+  it('rejects unsafe score names and targets without score conditions', () => {
+    const state = project()
+    const options = DEFAULT_COMMAND_EXPORT_OPTIONS
+    expect(() => generateCommandFunction(state, options, { holder: '#tick\nother', objective: 'clock' }))
+      .toThrow('Invalid scoreboard')
+    expect(() => generateCommandFunction(state, options, { holder: '@a', objective: 'clock' }))
+      .toThrow('Invalid scoreboard')
+    const score = { holder: '@s', objective: 'longer.objective.name' }
+    expect(generateCommandFunction(state, options, score).contents).toContain('if score @s longer.objective.name matches 10')
+    state.targetVersion = '1.17.1'
+    expect(() => generateCommandFunction(state, options, score)).toThrow('Invalid scoreboard')
+    state.targetVersion = '1.12.2'
+    expect(() => generateCommandFunction(state, options, { holder: '#tick', objective: 'clock' }))
+      .toThrow('requires Minecraft Java Edition 1.13')
+  })
+})
 
 describe('command data pack export', () => {
   it('generates a runnable clock data pack and expands retriggers', () => {

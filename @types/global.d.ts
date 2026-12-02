@@ -95,7 +95,7 @@ export interface MarkerVisualIcon {
 export interface CommandExportRequest {
   defaultName: string
   /** Omitted by older callers and therefore defaults to a data-pack dialog. */
-  kind?: 'data-pack' | 'resource-pack'
+  kind?: 'data-pack' | 'resource-pack' | 'mcfunction'
   files: Record<string, string | { encoding: 'base64', data: string }>
 }
 

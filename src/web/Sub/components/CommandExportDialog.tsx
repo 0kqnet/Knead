@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Box, Button, Flex, Input, Select, Text, Textarea } from '@yamada-ui/react'
 import { useTranslation } from 'react-i18next'
 import { StudioDialogClose } from './StudioDialogClose'
@@ -11,12 +11,16 @@ import {
   COMMAND_VISUALIZER_PLACEMENTS,
   COMMAND_VISUALIZER_TYPES,
   DEFAULT_COMMAND_EXPORT_OPTIONS,
+  DEFAULT_COMMAND_FUNCTION_SCORE,
   inferPackFormat,
   inferResourcePackFormat,
   normalizeCommandPanOptions,
   normalizeCommandVisualizerOptions,
   sanitizeNamespace,
+  supportsCommandFunctionExport,
   supportsListenerRelativePan,
+  validateCommandFunctionScore,
+  type CommandFunctionScore,
   type CommandPanMode,
   type CommandVisualizerColorMapping,
   type CommandVisualizerPlacement,
@@ -36,19 +40,32 @@ interface Props {
 
 const STORAGE_KEY = 'studio.commandExportOptions'
 
-function loadOptions(project: TimelineState): CommandExportOptions {
-  let stored: Partial<CommandExportOptions> = {}
+type CommandExportFormat = 'data-pack' | 'mcfunction'
+type SaveKind = CommandExportFormat | 'resource-pack'
+
+interface CommandExportPreferences extends CommandExportOptions {
+  format: CommandExportFormat
+  score: CommandFunctionScore
+}
+
+function loadOptions(project: TimelineState): CommandExportPreferences {
+  let stored: Partial<CommandExportPreferences> = {}
   try {
     stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
   }
   catch {
     // Ignore a malformed preference and use safe defaults.
   }
-  const merged: CommandExportOptions = {
+  const merged: CommandExportPreferences = {
     ...DEFAULT_COMMAND_EXPORT_OPTIONS,
     ...stored,
     packFormat: inferPackFormat(project.targetVersion),
     resourcePackFormat: inferResourcePackFormat(project.targetVersion),
+    format: stored?.format === 'mcfunction' ? 'mcfunction' : 'data-pack',
+    score: {
+      holder: typeof stored?.score?.holder === 'string' ? stored.score.holder : DEFAULT_COMMAND_FUNCTION_SCORE.holder,
+      objective: typeof stored?.score?.objective === 'string' ? stored.score.objective : DEFAULT_COMMAND_FUNCTION_SCORE.objective,
+    },
   }
   const visualizer = normalizeCommandVisualizerOptions(
     merged,
@@ -71,10 +88,10 @@ function loadOptions(project: TimelineState): CommandExportOptions {
 
 export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultName, onClose }) => {
   const { t } = useTranslation()
-  const [options, setOptions] = useState<CommandExportOptions>(() => loadOptions(project))
+  const [options, setOptions] = useState<CommandExportPreferences>(() => loadOptions(project))
   const [advanced, setAdvanced] = useState(false)
-  const [savingKind, setSavingKind] = useState<'data-pack' | 'resource-pack' | null>(null)
-  const [resultMessage, setResultMessage] = useState('')
+  const [savingKind, setSavingKind] = useState<SaveKind | null>(null)
+  const [resultMessage, setResultMessage] = useState<{ text: string, error: boolean } | null>(null)
   const [copied, setCopied] = useState(false)
   const [generationRetry, setGenerationRetry] = useState(0)
   const {
@@ -83,6 +100,10 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
     cancel: cancelGeneration,
     reset: resetGeneration,
   } = useStudioExportTask('command')
+  const standalone = options.format === 'mcfunction'
+  const functionSupported = supportsCommandFunctionExport(project.targetVersion)
+  const { holderValid, objectiveValid, legacyNameLimits } = validateCommandFunctionScore(options.score, project.targetVersion)
+  const invalidFunction = standalone && (!functionSupported || !holderValid || !objectiveValid)
   const saving = savingKind !== null
   const { dialogRef } = useModalDialog({ open, busy: saving, onClose })
 
@@ -94,21 +115,17 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
       packFormat: inferPackFormat(project.targetVersion),
       resourcePackFormat: inferResourcePackFormat(project.targetVersion),
     }))
-    setResultMessage('')
-    setCopied(false)
+    setResultMessage(null)
     setGenerationRetry(0)
   }, [defaultName, open, project.targetVersion])
 
-  useEffect(() => {
-    if (!open) {
-      resetGeneration()
-      return
-    }
-    // Invalidate the prior preview immediately; only this exact option/project
-    // generation may enable save or copy actions.
+  useLayoutEffect(() => {
+    // Clear the previous preview before it can be copied or saved with new options.
     resetGeneration()
+    setCopied(false)
+    if (!open || invalidFunction) return
     const timeout = window.setTimeout(() => {
-      void runGeneration({ project, options }).catch(() => {
+      void runGeneration({ project, options, score: standalone ? options.score : undefined }).catch(() => {
         // The task state owns cancellation and error presentation.
       })
     }, 60)
@@ -116,7 +133,13 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
       window.clearTimeout(timeout)
       cancelGeneration()
     }
-  }, [cancelGeneration, generationRetry, open, options, project, resetGeneration, runGeneration])
+  }, [cancelGeneration, generationRetry, invalidFunction, open, options, project, resetGeneration, runGeneration, standalone])
+
+  useEffect(() => {
+    if (!copied) return
+    const timeout = window.setTimeout(() => setCopied(false), 1600)
+    return () => window.clearTimeout(timeout)
+  }, [copied])
 
   const generated = generation.result
   const diagnosticCounts = useMemo(() => ({
@@ -126,12 +149,16 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
     omitted: generated?.diagnostics.filter(item => item.disposition === 'omitted').length ?? 0,
   }), [generated])
   const listenerPanSupported = supportsListenerRelativePan(project.targetVersion)
-  const functionPath = Object.keys(generated?.files ?? {}).find(path => path.endsWith('/start.mcfunction')) ?? ''
-  const preview = generated?.files[functionPath] ?? ''
+  const dataPack = !standalone && generated && 'files' in generated ? generated : null
+  const functionFile = standalone && !invalidFunction && generated && 'contents' in generated ? generated : null
+  const startPath = Object.keys(dataPack?.files ?? {}).find(path => path.endsWith('/start.mcfunction')) ?? ''
+  const preview = functionFile?.contents ?? dataPack?.files[startPath] ?? ''
+  const previewLabel = t(standalone ? 'studio.command_function_preview' : 'studio.command_preview')
 
   if (!open) return null
 
-  const update = (patch: Partial<CommandExportOptions>) => {
+  const update = (patch: Partial<CommandExportPreferences>) => {
+    setResultMessage(null)
     setOptions((current) => {
       const next = { ...current, ...patch }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
@@ -139,41 +166,53 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
     })
   }
 
-  const copyCommands = async () => {
-    if (!generated) return
-    await navigator.clipboard.writeText([
-      generated.startCommand,
-      generated.pauseCommand,
-      generated.resumeCommand,
-      generated.stopCommand,
-      generated.uninstallCommand,
-    ].join('\n'))
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+  const copyText = async (text: string) => {
+    setResultMessage(null)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+    }
+    catch {
+      setCopied(false)
+      setResultMessage({ text: t('studio.command_copy_failed'), error: true })
+    }
   }
 
-  const save = async (kind: 'data-pack' | 'resource-pack') => {
-    if (!generated) return
-    const resourcePack = generated.resourcePack
-    if (kind === 'resource-pack' && !resourcePack) return
+  const copyCommands = () => {
+    if (!dataPack) return
+    void copyText([
+      dataPack.startCommand,
+      dataPack.pauseCommand,
+      dataPack.resumeCommand,
+      dataPack.stopCommand,
+      dataPack.uninstallCommand,
+    ].join('\n'))
+  }
+
+  const save = async (kind: SaveKind) => {
+    if (saving) return
+    const namespace = sanitizeNamespace(options.namespace || defaultName)
+    const filename = kind === 'mcfunction'
+      ? `${sanitizeNamespace(defaultName)}.mcfunction`
+      : `${namespace}${kind === 'resource-pack' ? '-resources' : ''}.zip`
+    const files = kind === 'mcfunction'
+      ? functionFile && { [filename]: functionFile.contents }
+      : kind === 'data-pack' ? dataPack?.files : dataPack?.resourcePack?.files
+    if (!files) return
     setSavingKind(kind)
-    setResultMessage('')
+    setResultMessage(null)
     try {
-      const result = await window.myAPI.commandExport.save({
-        kind,
-        defaultName: kind === 'data-pack'
-          ? `${sanitizeNamespace(options.namespace || defaultName)}.zip`
-          : `${sanitizeNamespace(options.namespace || defaultName)}-resources.zip`,
-        files: kind === 'data-pack' ? generated.files : resourcePack!.files,
+      const result = await window.myAPI.commandExport.save({ kind, defaultName: filename, files })
+      if (result.ok) setResultMessage({
+        text: t(kind === 'resource-pack' ? 'studio.command_resource_pack_saved' : 'studio.command_export_saved', { path: result.path }),
+        error: false,
       })
-      if (result.ok) setResultMessage(t(
-        kind === 'data-pack' ? 'studio.command_export_saved' : 'studio.command_resource_pack_saved',
-        { path: result.path },
-      ))
-      else if (!('canceled' in result)) setResultMessage(t('studio.command_export_failed', { error: result.error }))
+      else if (!('canceled' in result)) setResultMessage({
+        text: t('studio.command_export_failed', { error: result.error }), error: true,
+      })
     }
     catch (error) {
-      setResultMessage(t('studio.command_export_failed', { error: String(error) }))
+      setResultMessage({ text: t('studio.command_export_failed', { error: String(error) }), error: true })
     }
     finally {
       setSavingKind(null)
@@ -194,7 +233,7 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
         <Flex align="start" gap="3">
           <Box>
             <Text fontSize="xl" fontWeight="bold">{t('studio.command_export')}</Text>
-            <Text fontSize="sm" color="var(--studio-muted)">{t('studio.command_export_description')}</Text>
+            {!standalone && <Text fontSize="sm" color="var(--studio-muted)">{t('studio.command_export_description')}</Text>}
           </Box>
           <Box flex="1" />
           <StudioDialogClose onClick={onClose} disabled={saving} />
@@ -202,15 +241,33 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
 
         <div className="studio-form-row">
           <Box>
-            <Text fontSize="xs" mb="1">{t('studio.namespace')}</Text>
-            <Input
-              data-dialog-initial-focus
-              value={options.namespace}
-              onChange={event => update({ namespace: event.target.value })}
-              onBlur={() => update({ namespace: sanitizeNamespace(options.namespace) })}
-              fontFamily="mono"
+            <Text fontSize="xs" mb="1">{t('studio.command_export_format')}</Text>
+            <Select.Root
+              aria-label={t('studio.command_export_format')}
+              value={options.format}
+              items={[
+                { label: t('studio.command_format_datapack'), value: 'data-pack' },
+                { label: t('studio.command_format_mcfunction'), value: 'mcfunction' },
+              ]}
+              disabled={saving}
+              onChange={format => update({ format: format as CommandExportFormat })}
             />
           </Box>
+          {!standalone && (
+            <Box>
+              <Text fontSize="xs" mb="1">{t('studio.namespace')}</Text>
+              <Input
+                data-dialog-initial-focus
+                value={options.namespace}
+                onChange={event => update({ namespace: event.target.value })}
+                onBlur={() => {
+                  const namespace = sanitizeNamespace(options.namespace)
+                  if (namespace !== options.namespace) update({ namespace })
+                }}
+                fontFamily="mono"
+              />
+            </Box>
+          )}
           <Box>
             <Text fontSize="xs" mb="1">{t('studio.range')}</Text>
             <Select.Root
@@ -231,6 +288,46 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
             />
           </Box>
         </div>
+
+        {standalone && (
+          <Box>
+            <div className="studio-form-row">
+              <Box>
+                <Text fontSize="xs" mb="1">{t('studio.command_score_holder')}</Text>
+                <Input
+                  data-dialog-initial-focus
+                  aria-label={t('studio.command_score_holder')}
+                  aria-invalid={!holderValid}
+                  value={options.score.holder}
+                  onChange={event => update({ score: { ...options.score, holder: event.target.value } })}
+                  fontFamily="mono"
+                  spellCheck={false}
+                />
+              </Box>
+              <Box>
+                <Text fontSize="xs" mb="1">{t('studio.command_score_objective')}</Text>
+                <Input
+                  aria-label={t('studio.command_score_objective')}
+                  aria-invalid={!objectiveValid}
+                  value={options.score.objective}
+                  onChange={event => update({ score: { ...options.score, objective: event.target.value } })}
+                  fontFamily="mono"
+                  spellCheck={false}
+                />
+              </Box>
+            </div>
+            <Text mt="2" fontSize="xs" color={functionSupported ? 'var(--studio-muted)' : 'var(--studio-warning)'}>
+              {t(functionSupported ? 'studio.command_function_clock_hint' : 'studio.command_function_unsupported')}
+            </Text>
+            {functionSupported && invalidFunction && (
+              <Box mt="1" role="alert" color="var(--studio-error)" fontSize="xs">
+                {!holderValid && <Text>{t('studio.command_score_holder_invalid')}</Text>}
+                {!objectiveValid && <Text>{t('studio.command_score_objective_invalid')}</Text>}
+                {legacyNameLimits && <Text>{t('studio.command_score_legacy_limits')}</Text>}
+              </Box>
+            )}
+          </Box>
+        )}
 
         <div className="studio-form-row">
           <Box>
@@ -305,103 +402,105 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
           </Text>
         </Box>
 
-        <Box mt="4" p="3" bg="var(--studio-frame)" borderRadius="md">
-          <Flex align="center" gap="3" wrap="wrap">
-            <Box minW="190px">
-              <Text fontSize="xs" mb="1" fontWeight="bold">{t('studio.command_visualizer')}</Text>
-              <Select.Root
-                aria-label={t('studio.command_visualizer_type')}
-                value={options.visualizerType}
-                items={COMMAND_VISUALIZER_TYPES.map(value => ({
-                  value,
-                  label: t(`studio.command_visualizer_${value}`),
-                }))}
-                onChange={visualizerType => update({ visualizerType: visualizerType as CommandVisualizerType })}
-              />
-            </Box>
+        {!standalone && (
+          <Box mt="4" p="3" bg="var(--studio-frame)" borderRadius="md">
+            <Flex align="center" gap="3" wrap="wrap">
+              <Box minW="190px">
+                <Text fontSize="xs" mb="1" fontWeight="bold">{t('studio.command_visualizer')}</Text>
+                <Select.Root
+                  aria-label={t('studio.command_visualizer_type')}
+                  value={options.visualizerType}
+                  items={COMMAND_VISUALIZER_TYPES.map(value => ({
+                    value,
+                    label: t(`studio.command_visualizer_${value}`),
+                  }))}
+                  onChange={visualizerType => update({ visualizerType: visualizerType as CommandVisualizerType })}
+                />
+              </Box>
+              {options.visualizerType !== 'off' && (
+                <>
+                  <Box flex="1" minW="210px">
+                    <Text fontSize="xs" mb="1">{t('studio.command_visualizer_origin')}</Text>
+                    <Input
+                      aria-label={t('studio.command_visualizer_origin')}
+                      value={options.visualizerOrigin}
+                      onChange={event => update({ visualizerOrigin: event.target.value })}
+                      fontFamily="mono"
+                    />
+                  </Box>
+                  <Box minW="135px">
+                    <Text fontSize="xs" mb="1">{t('studio.command_visualizer_placement')}</Text>
+                    <Select.Root
+                      aria-label={t('studio.command_visualizer_placement')}
+                      value={options.visualizerPlacement}
+                      items={COMMAND_VISUALIZER_PLACEMENTS.map(value => ({
+                        value,
+                        label: t(`studio.command_visualizer_placement_${value}`),
+                      }))}
+                      onChange={visualizerPlacement => update({
+                        visualizerPlacement: visualizerPlacement as CommandVisualizerPlacement,
+                      })}
+                    />
+                  </Box>
+                </>
+              )}
+            </Flex>
             {options.visualizerType !== 'off' && (
-              <>
-                <Box flex="1" minW="210px">
-                  <Text fontSize="xs" mb="1">{t('studio.command_visualizer_origin')}</Text>
-                  <Input
-                    aria-label={t('studio.command_visualizer_origin')}
-                    value={options.visualizerOrigin}
-                    onChange={event => update({ visualizerOrigin: event.target.value })}
-                    fontFamily="mono"
+              <Flex mt="3" align="end" gap="3" wrap="wrap">
+                <Button
+                  size="sm"
+                  variant="surface" colorScheme={options.visualizerGlow ? 'primary' : 'gray'} aria-pressed={options.visualizerGlow}
+                  onClick={() => update({ visualizerGlow: !options.visualizerGlow })}
+                >
+                  {t('studio.command_visualizer_glow')}
+                </Button>
+                <Box>
+                  <Text fontSize="xs" mb="1">{t('studio.command_visualizer_density')}</Text>
+                  <CommitNumberInput
+                    aria-label={t('studio.command_visualizer_density')}
+                    w="105px"
+                    value={options.visualizerDensity}
+                    min={COMMAND_VISUALIZER_LIMITS.densityMin}
+                    max={COMMAND_VISUALIZER_LIMITS.densityMax}
+                    step={1}
+                    precision={0}
+                    onCommit={visualizerDensity => update({ visualizerDensity })}
                   />
                 </Box>
-                <Box minW="135px">
-                  <Text fontSize="xs" mb="1">{t('studio.command_visualizer_placement')}</Text>
+                <Box>
+                  <Text fontSize="xs" mb="1">{t('studio.command_visualizer_scale')}</Text>
+                  <CommitNumberInput
+                    aria-label={t('studio.command_visualizer_scale')}
+                    w="105px"
+                    value={options.visualizerScale}
+                    min={COMMAND_VISUALIZER_LIMITS.scaleMin}
+                    max={COMMAND_VISUALIZER_LIMITS.scaleMax}
+                    step={0.25}
+                    precision={2}
+                    onCommit={visualizerScale => update({ visualizerScale })}
+                  />
+                </Box>
+                <Box minW="150px">
+                  <Text fontSize="xs" mb="1">{t('studio.command_visualizer_color')}</Text>
                   <Select.Root
-                    aria-label={t('studio.command_visualizer_placement')}
-                    value={options.visualizerPlacement}
-                    items={COMMAND_VISUALIZER_PLACEMENTS.map(value => ({
+                    aria-label={t('studio.command_visualizer_color')}
+                    value={options.visualizerColorMapping}
+                    items={COMMAND_VISUALIZER_COLOR_MAPPINGS.map(value => ({
                       value,
-                      label: t(`studio.command_visualizer_placement_${value}`),
+                      label: t(`studio.command_visualizer_color_${value}`),
                     }))}
-                    onChange={visualizerPlacement => update({
-                      visualizerPlacement: visualizerPlacement as CommandVisualizerPlacement,
+                    onChange={visualizerColorMapping => update({
+                      visualizerColorMapping: visualizerColorMapping as CommandVisualizerColorMapping,
                     })}
                   />
                 </Box>
-              </>
+              </Flex>
             )}
-          </Flex>
-          {options.visualizerType !== 'off' && (
-            <Flex mt="3" align="end" gap="3" wrap="wrap">
-              <Button
-                size="sm"
-                variant="surface" colorScheme={options.visualizerGlow ? 'primary' : 'gray'} aria-pressed={options.visualizerGlow}
-                onClick={() => update({ visualizerGlow: !options.visualizerGlow })}
-              >
-                {t('studio.command_visualizer_glow')}
-              </Button>
-              <Box>
-                <Text fontSize="xs" mb="1">{t('studio.command_visualizer_density')}</Text>
-                <CommitNumberInput
-                  aria-label={t('studio.command_visualizer_density')}
-                  w="105px"
-                  value={options.visualizerDensity}
-                  min={COMMAND_VISUALIZER_LIMITS.densityMin}
-                  max={COMMAND_VISUALIZER_LIMITS.densityMax}
-                  step={1}
-                  precision={0}
-                  onCommit={visualizerDensity => update({ visualizerDensity })}
-                />
-              </Box>
-              <Box>
-                <Text fontSize="xs" mb="1">{t('studio.command_visualizer_scale')}</Text>
-                <CommitNumberInput
-                  aria-label={t('studio.command_visualizer_scale')}
-                  w="105px"
-                  value={options.visualizerScale}
-                  min={COMMAND_VISUALIZER_LIMITS.scaleMin}
-                  max={COMMAND_VISUALIZER_LIMITS.scaleMax}
-                  step={0.25}
-                  precision={2}
-                  onCommit={visualizerScale => update({ visualizerScale })}
-                />
-              </Box>
-              <Box minW="150px">
-                <Text fontSize="xs" mb="1">{t('studio.command_visualizer_color')}</Text>
-                <Select.Root
-                  aria-label={t('studio.command_visualizer_color')}
-                  value={options.visualizerColorMapping}
-                  items={COMMAND_VISUALIZER_COLOR_MAPPINGS.map(value => ({
-                    value,
-                    label: t(`studio.command_visualizer_color_${value}`),
-                  }))}
-                  onChange={visualizerColorMapping => update({
-                    visualizerColorMapping: visualizerColorMapping as CommandVisualizerColorMapping,
-                  })}
-                />
-              </Box>
-            </Flex>
-          )}
-          <Text mt="2" fontSize="xs" color="var(--studio-muted)">
-            {t('studio.command_visualizer_hint')}
-          </Text>
-        </Box>
+            <Text mt="2" fontSize="xs" color="var(--studio-muted)">
+              {t('studio.command_visualizer_hint')}
+            </Text>
+          </Box>
+        )}
 
         <Flex mt="4" gap="2" align="center" wrap="wrap">
           <Button
@@ -410,18 +509,22 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
           >
             {t('studio.include_muted')}
           </Button>
-          <Button
-            size="sm" variant="surface" colorScheme={options.includeStopCommands ? 'primary' : 'gray'} aria-pressed={options.includeStopCommands}
-            onClick={() => update({ includeStopCommands: !options.includeStopCommands })}
-          >
-            {t('studio.stop_sounds_on_stop')}
-          </Button>
-          <Button
-            size="sm" variant="surface" colorScheme={options.loopPlayback ? 'primary' : 'gray'} aria-pressed={options.loopPlayback}
-            onClick={() => update({ loopPlayback: !options.loopPlayback })}
-          >
-            {t('studio.repeat_playback')}
-          </Button>
+          {!standalone && (
+            <>
+              <Button
+                size="sm" variant="surface" colorScheme={options.includeStopCommands ? 'primary' : 'gray'} aria-pressed={options.includeStopCommands}
+                onClick={() => update({ includeStopCommands: !options.includeStopCommands })}
+              >
+                {t('studio.stop_sounds_on_stop')}
+              </Button>
+              <Button
+                size="sm" variant="surface" colorScheme={options.loopPlayback ? 'primary' : 'gray'} aria-pressed={options.loopPlayback}
+                onClick={() => update({ loopPlayback: !options.loopPlayback })}
+              >
+                {t('studio.repeat_playback')}
+              </Button>
+            </>
+          )}
           <Box flex="1" />
           <Box textAlign="right">
             <Text fontSize="sm" color="var(--studio-accent-text)">
@@ -446,20 +549,24 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
         </Button>
         {advanced && (
           <Flex mt="2" gap="4" wrap="wrap" p="3" bg="var(--studio-frame)" borderRadius="md">
-            <Box>
-              <Text fontSize="xs">{t('studio.pack_format')}</Text>
-              <CommitNumberInput
-                w="110px" value={options.packFormat} min={1} max={999} step={0.1} precision={1}
-                onCommit={packFormat => update({ packFormat })}
-              />
-            </Box>
-            <Box>
-              <Text fontSize="xs">{t('studio.resource_pack_format')}</Text>
-              <CommitNumberInput
-                w="110px" value={options.resourcePackFormat} min={1} max={999} step={0.1} precision={1}
-                onCommit={resourcePackFormat => update({ resourcePackFormat })}
-              />
-            </Box>
+            {!standalone && (
+              <>
+                <Box>
+                  <Text fontSize="xs">{t('studio.pack_format')}</Text>
+                  <CommitNumberInput
+                    w="110px" value={options.packFormat} min={1} max={999} step={0.1} precision={1}
+                    onCommit={packFormat => update({ packFormat })}
+                  />
+                </Box>
+                <Box>
+                  <Text fontSize="xs">{t('studio.resource_pack_format')}</Text>
+                  <CommitNumberInput
+                    w="110px" value={options.resourcePackFormat} min={1} max={999} step={0.1} precision={1}
+                    onCommit={resourcePackFormat => update({ resourcePackFormat })}
+                  />
+                </Box>
+              </>
+            )}
             <Box>
               <Text fontSize="xs">{t('studio.min_volume')}</Text>
               <CommitNumberInput
@@ -467,10 +574,12 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
                 onCommit={minVolume => update({ minVolume })}
               />
             </Box>
-            <Box flex="1" minW="240px">
-              <Text fontSize="xs">{t('studio.pack_description')}</Text>
-              <Input value={options.description} onChange={event => update({ description: event.target.value })} />
-            </Box>
+            {!standalone && (
+              <Box flex="1" minW="240px">
+                <Text fontSize="xs">{t('studio.pack_description')}</Text>
+                <Input value={options.description} onChange={event => update({ description: event.target.value })} />
+              </Box>
+            )}
           </Flex>
         )}
 
@@ -546,7 +655,7 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
           <Text mt="1" fontSize="xs" color="var(--studio-muted)">
             {t('studio.command_diagnostics_summary', diagnosticCounts)}
           </Text>
-          <Text fontSize="xs" color="var(--studio-muted)">{t('studio.command_diagnostics_report')}</Text>
+          {!standalone && <Text fontSize="xs" color="var(--studio-muted)">{t('studio.command_diagnostics_report')}</Text>}
           <Box mt="2" maxH="150px" overflowY="auto">
             {generated?.diagnostics.map(diagnostic => (
               <Text
@@ -567,59 +676,78 @@ export const CommandExportDialog: React.FC<Props> = ({ open, project, defaultNam
         </Box>
 
         <Box mt="4">
-          <Text fontSize="xs" mb="1" color="var(--studio-muted)">{t('studio.command_preview')}</Text>
-          <Textarea value={preview} readOnly h="110px" resize="vertical" fontFamily="mono" fontSize="xs" />
-        </Box>
-
-        <Box mt="3" p="3" bg="var(--studio-frame)" borderRadius="md">
-          <Text fontSize="sm" fontWeight="bold">{t('studio.command_resource_pack_title')}</Text>
-          <Text mt="1" fontSize="xs" color={generated?.resourcePack ? 'var(--studio-success)' : 'var(--studio-muted)'}>
-            {generated?.resourcePack
-              ? t('studio.command_resource_pack_summary', {
-                  events: generated.resourcePack.eventCount,
-                  variants: generated.resourcePack.variantCount,
-                  assets: generated.resourcePack.assetCount,
-                  size: (generated.resourcePack.byteLength / 1024 / 1024).toFixed(2),
-                })
-              : t('studio.command_resource_pack_empty')}
-          </Text>
-          <Text mt="1" fontSize="xs" color="var(--studio-muted)">{t('studio.command_resource_pack_hint')}</Text>
-        </Box>
-
-        <Box mt="3" p="3" bg="var(--studio-frame)" borderRadius="md">
-          <Text fontSize="xs" color="var(--studio-muted)">{t('studio.after_install')}</Text>
-          <Flex mt="1" gapX="4" gapY="1" wrap="wrap">
-            <Text minW="200px" fontFamily="mono" color="var(--studio-success)">{generated?.startCommand ?? '—'}</Text>
-            <Text minW="200px" fontFamily="mono" color="var(--studio-warning)">{generated?.pauseCommand ?? '—'}</Text>
-            <Text minW="200px" fontFamily="mono" color="var(--studio-accent-text)">{generated?.resumeCommand ?? '—'}</Text>
-            <Text minW="200px" fontFamily="mono" color="var(--studio-error)">{generated?.stopCommand ?? '—'}</Text>
-            <Text minW="200px" fontFamily="mono" color="var(--studio-warning)">{generated?.uninstallCommand ?? '—'}</Text>
+          <Flex mb="1" align="center" justify="space-between" gap="2" wrap="wrap">
+            <Text fontSize="xs" color="var(--studio-muted)">{previewLabel}</Text>
+            {standalone && (
+              <Button size="sm" onClick={() => void copyText(preview)} disabled={!functionFile || saving}>
+                {copied ? t('studio.copied') : t('studio.command_copy_full')}
+              </Button>
+            )}
           </Flex>
-          <Text mt="2" fontSize="xs" color="var(--studio-muted)">{t('studio.pause_resume_hint')}</Text>
+          <Textarea aria-label={previewLabel} value={preview} readOnly h="110px" resize="vertical" fontFamily="mono" fontSize="xs" />
         </Box>
 
-        {resultMessage && <Text mt="3" fontSize="sm" color={resultMessage.includes('失敗') || resultMessage.includes('Failed') ? 'var(--studio-error)' : 'var(--studio-success)'}>{resultMessage}</Text>}
+        {!standalone && (
+          <>
+            <Box mt="3" p="3" bg="var(--studio-frame)" borderRadius="md">
+              <Text fontSize="sm" fontWeight="bold">{t('studio.command_resource_pack_title')}</Text>
+              <Text mt="1" fontSize="xs" color={dataPack?.resourcePack ? 'var(--studio-success)' : 'var(--studio-muted)'}>
+                {dataPack?.resourcePack
+                  ? t('studio.command_resource_pack_summary', {
+                      events: dataPack.resourcePack.eventCount,
+                      variants: dataPack.resourcePack.variantCount,
+                      assets: dataPack.resourcePack.assetCount,
+                      size: (dataPack.resourcePack.byteLength / 1024 / 1024).toFixed(2),
+                    })
+                  : t('studio.command_resource_pack_empty')}
+              </Text>
+              <Text mt="1" fontSize="xs" color="var(--studio-muted)">{t('studio.command_resource_pack_hint')}</Text>
+            </Box>
 
-        <Flex mt="5" justify="flex-end" gap="2">
-          <Button onClick={copyCommands} disabled={!generated || generation.status === 'running'}>
-            {copied ? t('studio.copied') : t('studio.copy_commands')}
-          </Button>
+            <Box mt="3" p="3" bg="var(--studio-frame)" borderRadius="md">
+              <Text fontSize="xs" color="var(--studio-muted)">{t('studio.after_install')}</Text>
+              <Flex mt="1" gapX="4" gapY="1" wrap="wrap">
+                <Text minW="200px" fontFamily="mono" color="var(--studio-success)">{dataPack?.startCommand ?? '—'}</Text>
+                <Text minW="200px" fontFamily="mono" color="var(--studio-warning)">{dataPack?.pauseCommand ?? '—'}</Text>
+                <Text minW="200px" fontFamily="mono" color="var(--studio-accent-text)">{dataPack?.resumeCommand ?? '—'}</Text>
+                <Text minW="200px" fontFamily="mono" color="var(--studio-error)">{dataPack?.stopCommand ?? '—'}</Text>
+                <Text minW="200px" fontFamily="mono" color="var(--studio-warning)">{dataPack?.uninstallCommand ?? '—'}</Text>
+              </Flex>
+              <Text mt="2" fontSize="xs" color="var(--studio-muted)">{t('studio.pause_resume_hint')}</Text>
+            </Box>
+          </>
+        )}
+
+        {resultMessage && (
+          <Text mt="3" role="status" fontSize="sm" color={resultMessage.error ? 'var(--studio-error)' : 'var(--studio-success)'}>
+            {resultMessage.text}
+          </Text>
+        )}
+
+        <Flex mt="5" justify="flex-end" gap="2" wrap="wrap">
+          {!standalone && (
+            <Button onClick={copyCommands} disabled={!dataPack || saving}>
+              {copied ? t('studio.copied') : t('studio.copy_commands')}
+            </Button>
+          )}
           <Button onClick={onClose} disabled={saving}>{t('studio.close')}</Button>
+          {!standalone && (
+            <Button
+              colorScheme="primary"
+              onClick={() => void save('resource-pack')}
+              loading={savingKind === 'resource-pack'}
+              disabled={!dataPack?.resourcePack || saving}
+            >
+              {t('studio.export_companion_resource_pack')}
+            </Button>
+          )}
           <Button
             colorScheme="primary"
-            onClick={() => void save('resource-pack')}
-            loading={savingKind === 'resource-pack'}
-            disabled={!generated?.resourcePack || saving || generation.status === 'running'}
+            onClick={() => void save(options.format)}
+            loading={savingKind === options.format}
+            disabled={!(standalone ? functionFile?.eventCount : dataPack?.eventCount) || saving}
           >
-            {t('studio.export_companion_resource_pack')}
-          </Button>
-          <Button
-            colorScheme="primary"
-            onClick={() => void save('data-pack')}
-            loading={savingKind === 'data-pack'}
-            disabled={!generated || generated.eventCount === 0 || saving || generation.status === 'running'}
-          >
-            {t('studio.export_datapack')}
+            {t(standalone ? 'studio.export_mcfunction' : 'studio.export_datapack')}
           </Button>
         </Flex>
       </Box>

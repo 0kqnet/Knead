@@ -1,4 +1,4 @@
-import { generateCommandDatapack } from '../utils/commandExport'
+import { generateCommandDatapack, generateCommandFunction } from '../utils/commandExport'
 import { exportNoteBlockBuild } from '../utils/noteBlockBuild'
 import type { GenerationProgressContext } from '../utils/generationProgress'
 import type {
@@ -13,8 +13,11 @@ export function executeStudioExportRequest<K extends StudioExportTaskKind>(
   context?: GenerationProgressContext,
 ): StudioExportResultMap[K] {
   if (request.kind === 'command') {
-    const payload = request.payload as StudioExportRequestMap['command']
-    return generateCommandDatapack(payload.project, payload.options, context) as StudioExportResultMap[K]
+    const { project, options, score } = request.payload as StudioExportRequestMap['command']
+    const result = score
+      ? generateCommandFunction(project, options, score, context)
+      : generateCommandDatapack(project, options, context)
+    return result as StudioExportResultMap[K]
   }
   const payload = request.payload as StudioExportRequestMap['note-block-build']
   return exportNoteBlockBuild(payload.project, payload.options, context) as StudioExportResultMap[K]
